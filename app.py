@@ -28,11 +28,17 @@ DOWNLOAD_TIMEOUT_MESSAGE = (
     "La preparazione del video non è terminata entro 15 minuti. "
     "Il job è stato interrotto; riprova più tardi."
 )
+MAX_INSTAGRAM_AUDIO_BYTES = 25 * 1024 * 1024
 _download_jobs = {}
 _download_jobs_lock = threading.Lock()
+_active_stream_transcodes = 0
 
 
 class DownloadTimeoutError(DownloadError):
+    pass
+
+
+class MediaTooLargeError(Exception):
     pass
 
 
@@ -125,13 +131,60 @@ def is_allowed_media_url(url: str) -> bool:
     )
 
 
+def is_allowed_instagram_media_url(url: str) -> bool:
+    parsed = urlparse(url)
+    hostname = (parsed.hostname or "").lower().rstrip(".")
+    return parsed.scheme == "https" and hostname.endswith(".cdninstagram.com")
+
+
 def is_directly_streamable_instagram_format(video_format: dict) -> bool:
     return (
         is_quicktime_format(video_format)
         and video_format.get("ext") == "mp4"
         and video_format.get("protocol") == "https"
-        and is_allowed_media_url(video_format.get("url") or "")
+        and is_allowed_instagram_media_url(video_format.get("url") or "")
     )
+
+
+def is_streamable_instagram_video_format(video_format: dict) -> bool:
+    return (
+        video_format.get("ext") == "mp4"
+        and video_format.get("protocol") == "https"
+        and video_format.get("vcodec") not in {None, "none"}
+        and is_allowed_instagram_media_url(video_format.get("url") or "")
+    )
+
+
+def is_streamable_instagram_audio_format(audio_format: dict) -> bool:
+    return (
+        audio_format.get("ext") in {"m4a", "mp4", "webm"}
+        and audio_format.get("protocol") == "https"
+        and audio_format.get("acodec") not in {None, "none"}
+        and is_allowed_instagram_media_url(audio_format.get("url") or "")
+    )
+
+
+def instagram_stream_options(video_format: dict, formats: list[dict]) -> dict:
+    if is_directly_streamable_instagram_format(video_format):
+        return {"direct_video": True}
+    if not is_streamable_instagram_video_format(video_format):
+        return {}
+
+    audio_formats = [
+        item for item in formats
+        if item.get("vcodec") in {None, "none"}
+        and item.get("acodec") not in {None, "none"}
+    ]
+    audio_formats.sort(
+        key=lambda item: (item.get("abr") or 0, item.get("tbr") or 0),
+        reverse=True,
+    )
+    if video_format.get("acodec") in {None, "none"} and audio_formats:
+        selected_audio = audio_formats[0]
+        if not is_streamable_instagram_audio_format(selected_audio):
+            return {}
+        return {"stream_transcode": True, "audio_url": selected_audio["url"]}
+    return {"stream_transcode": True}
 
 
 def extract_media(post_url: str) -> dict:
@@ -203,7 +256,13 @@ def extract_media(post_url: str) -> dict:
 
 
 def extract_social_media(post_url: str) -> dict:
-    result = {"title": None, "images": [], "videos": [], "direct_video": False}
+    result = {
+        "title": None,
+        "images": [],
+        "videos": [],
+        "direct_video": False,
+        "stream_transcode": False,
+    }
 
     if get_platform(post_url) != "YouTube":
         response = requests.get(post_url, headers=HEADERS, timeout=15, allow_redirects=True)
@@ -277,16 +336,12 @@ def extract_social_media(post_url: str) -> dict:
     if video_formats:
         selected_video = video_formats[0]
         result["videos"].append(selected_video["url"])
-        result["direct_video"] = (
-            get_platform(post_url) == "Instagram"
-            and is_directly_streamable_instagram_format(selected_video)
-        )
+        if get_platform(post_url) == "Instagram":
+            result.update(instagram_stream_options(selected_video, formats))
     elif info.get("url") and info.get("vcodec") not in {None, "none"}:
         result["videos"].append(info["url"])
-        result["direct_video"] = (
-            get_platform(post_url) == "Instagram"
-            and is_directly_streamable_instagram_format(info)
-        )
+        if get_platform(post_url) == "Instagram":
+            result.update(instagram_stream_options(info, formats or [info]))
     return result
 
 
@@ -720,7 +775,7 @@ def start_download_job():
             job["status"] in {"queued", "running"}
             for job in _download_jobs.values()
         )
-        if active_jobs >= MAX_ACTIVE_DOWNLOADS:
+        if active_jobs + _active_stream_transcodes >= MAX_ACTIVE_DOWNLOADS:
             return jsonify({"error": "È già in corso un altro download. Riprova tra poco."}), 429
 
         job_id = uuid.uuid4().hex
@@ -822,6 +877,273 @@ def social_download():
     except Exception:
         app.logger.exception("Errore inatteso nel download di %s", source_url)
         return "Errore inatteso durante il download. Riprova più tardi.", 500
+
+
+def open_instagram_media_stream(media_url: str):
+    response = requests.get(
+        media_url,
+        headers={**HEADERS, "Accept": "*/*"},
+        stream=True,
+        timeout=(10, 15),
+        allow_redirects=False,
+    )
+    if response.status_code != 200:
+        status_code = response.status_code
+        response.close()
+        raise requests.HTTPError(f"Instagram CDN ha risposto con HTTP {status_code}.")
+    return response
+
+
+def download_instagram_audio(audio_url: str, temp_dir: str) -> str:
+    extension = os.path.splitext(urlparse(audio_url).path)[1].lower()
+    if extension not in {".m4a", ".mp4", ".webm"}:
+        extension = ".audio"
+    audio_path = os.path.join(temp_dir, f"audio{extension}")
+    response = open_instagram_media_stream(audio_url)
+    total_bytes = 0
+    try:
+        content_length = response.headers.get("Content-Length")
+        if content_length and content_length.isdigit():
+            if int(content_length) > MAX_INSTAGRAM_AUDIO_BYTES:
+                raise MediaTooLargeError("La traccia audio supera il limite consentito.")
+        with open(audio_path, "wb") as audio_file:
+            for chunk in response.iter_content(chunk_size=64 * 1024):
+                if not chunk:
+                    continue
+                total_bytes += len(chunk)
+                if total_bytes > MAX_INSTAGRAM_AUDIO_BYTES:
+                    raise MediaTooLargeError("La traccia audio supera il limite consentito.")
+                audio_file.write(chunk)
+    finally:
+        response.close()
+    return audio_path
+
+
+@app.route("/api/instagram-stream-download")
+def instagram_stream_download():
+    global _active_stream_transcodes
+
+    video_url = request.args.get("url", "").strip()
+    audio_url = request.args.get("audio_url", "").strip() or None
+    filename = re.sub(
+        r"[^A-Za-z0-9._-]",
+        "_",
+        os.path.basename(request.args.get("filename") or "instagram-video.mp4"),
+    )
+    if not filename or filename == ".mp4":
+        filename = "instagram-video.mp4"
+    if not filename.lower().endswith(".mp4"):
+        filename += ".mp4"
+
+    if not is_allowed_instagram_media_url(video_url):
+        return "URL video Instagram non consentito.", 400
+    if audio_url and not is_allowed_instagram_media_url(audio_url):
+        return "URL audio Instagram non consentito.", 400
+
+    ffmpeg_path = find_ffmpeg()
+    if not ffmpeg_path:
+        return "FFmpeg non è disponibile per convertire questo video.", 503
+
+    with _download_jobs_lock:
+        active_jobs = sum(
+            job["status"] in {"queued", "running"}
+            for job in _download_jobs.values()
+        )
+        if active_jobs + _active_stream_transcodes >= MAX_ACTIVE_DOWNLOADS:
+            return "È già in corso un altro download. Riprova tra poco.", 429
+        _active_stream_transcodes += 1
+
+    capacity_released = False
+
+    def release_capacity():
+        nonlocal capacity_released
+        global _active_stream_transcodes
+        with _download_jobs_lock:
+            if capacity_released:
+                return
+            capacity_released = True
+            _active_stream_transcodes -= 1
+
+    temp_dir = None
+    video_response = None
+    process = None
+    producer_thread = None
+    stderr_thread = None
+    stderr_output = bytearray()
+    producer_errors = []
+    cleanup_lock = threading.Lock()
+    cleaned = False
+
+    def cleanup():
+        nonlocal cleaned
+        with cleanup_lock:
+            if cleaned:
+                return
+            cleaned = True
+        try:
+            if video_response:
+                video_response.close()
+            if process and process.poll() is None:
+                try:
+                    process.terminate()
+                except ProcessLookupError:
+                    pass
+                try:
+                    process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait()
+            if producer_thread and producer_thread.is_alive():
+                producer_thread.join(timeout=2)
+            if stderr_thread and stderr_thread.is_alive():
+                stderr_thread.join(timeout=2)
+            if process:
+                for stream in (process.stdin, process.stdout, process.stderr):
+                    if stream:
+                        try:
+                            stream.close()
+                        except (OSError, ValueError):
+                            pass
+            if temp_dir:
+                shutil.rmtree(temp_dir, ignore_errors=True)
+        finally:
+            release_capacity()
+
+    try:
+        temp_dir = tempfile.mkdtemp(prefix="instagram-stream-")
+        audio_path = download_instagram_audio(audio_url, temp_dir) if audio_url else None
+        video_response = open_instagram_media_stream(video_url)
+
+        command = [
+            ffmpeg_path,
+            "-hide_banner",
+            "-loglevel", "error",
+            "-i", "pipe:0",
+        ]
+        if audio_path:
+            command.extend(["-i", audio_path])
+        command.extend([
+            "-map", "0:v:0",
+            "-map", "1:a:0" if audio_path else "0:a?",
+            "-c:v", "libx264",
+            "-preset", "ultrafast",
+            "-crf", "23",
+            "-pix_fmt", "yuv420p",
+            "-c:a", "aac",
+            "-b:a", "128k",
+            "-movflags", "+frag_keyframe+empty_moov+default_base_moof",
+            "-flush_packets", "1",
+            "-f", "mp4",
+            "pipe:1",
+        ])
+        process = subprocess.Popen(
+            command,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+
+        def feed_video():
+            try:
+                for chunk in video_response.iter_content(chunk_size=64 * 1024):
+                    if chunk:
+                        process.stdin.write(chunk)
+            except (OSError, requests.RequestException) as error:
+                producer_errors.append(type(error).__name__)
+            finally:
+                try:
+                    process.stdin.close()
+                except (OSError, ValueError):
+                    pass
+
+        def capture_stderr():
+            while True:
+                chunk = process.stderr.read(4096)
+                if not chunk:
+                    break
+                if len(stderr_output) < 16 * 1024:
+                    stderr_output.extend(chunk[:16 * 1024 - len(stderr_output)])
+
+        producer_thread = threading.Thread(target=feed_video, daemon=True)
+        stderr_thread = threading.Thread(target=capture_stderr, daemon=True)
+        producer_thread.start()
+        stderr_thread.start()
+        try:
+            first_chunk = process.stdout.read1(64 * 1024)
+        except (OSError, ValueError):
+            first_chunk = b""
+        if not first_chunk:
+            process.wait(timeout=5)
+            stderr_thread.join(timeout=2)
+            message = re.sub(
+                r"https?://\S+",
+                "[URL media]",
+                stderr_output.decode("utf-8", errors="replace"),
+            ).strip()
+            app.logger.error(
+                "FFmpeg non ha avviato lo stream Instagram (exit=%s): %s",
+                process.returncode,
+                message or "nessun dettaglio fornito",
+            )
+            cleanup()
+            return "Impossibile avviare la conversione video. Riprova più tardi.", 502
+    except MediaTooLargeError as error:
+        cleanup()
+        return str(error), 413
+    except requests.RequestException as error:
+        app.logger.warning("Richiesta a Instagram CDN fallita: %s", type(error).__name__)
+        cleanup()
+        return "Instagram non ha consentito lo streaming del media. Riprova più tardi.", 502
+    except OSError:
+        app.logger.exception("Impossibile avviare lo stream FFmpeg per Instagram")
+        cleanup()
+        return "Impossibile avviare la conversione video. Riprova più tardi.", 503
+    except subprocess.TimeoutExpired:
+        app.logger.error("Timeout durante l'avvio dello stream FFmpeg per Instagram")
+        cleanup()
+        return "Instagram sta impiegando troppo tempo per avviare il video.", 504
+    except RuntimeError:
+        app.logger.exception("Impossibile avviare i thread dello stream Instagram")
+        cleanup()
+        return "Impossibile avviare il download. Riprova più tardi.", 503
+
+    def generate():
+        try:
+            yield first_chunk
+            while True:
+                chunk = process.stdout.read1(64 * 1024)
+                if not chunk:
+                    break
+                yield chunk
+            producer_thread.join()
+            return_code = process.wait()
+            stderr_thread.join()
+            if return_code != 0 or producer_errors:
+                message = re.sub(
+                    r"https?://\S+",
+                    "[URL media]",
+                    stderr_output.decode("utf-8", errors="replace"),
+                ).strip()
+                app.logger.error(
+                    "Stream Instagram terminato con exit=%s; errori sorgente=%s: %s",
+                    return_code,
+                    producer_errors,
+                    message or "nessun dettaglio fornito",
+                )
+        finally:
+            cleanup()
+
+    response = Response(
+        generate(),
+        mimetype="video/mp4",
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "Cache-Control": "no-store",
+            "X-Accel-Buffering": "no",
+        },
+    )
+    response.call_on_close(cleanup)
+    return response
 
 
 @app.route("/api/proxy-download")

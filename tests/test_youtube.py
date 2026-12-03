@@ -1,3 +1,4 @@
+import io
 import json
 import os
 import shutil
@@ -292,13 +293,13 @@ def test_extract_youtube_ok_has_video_and_no_thumbnail(client, fake_ydl):
 
 
 @pytest.mark.parametrize(
-    "video_codec,audio_codec,extension,protocol,video_host,streams_directly",
+    "video_codec,audio_codec,extension,protocol,video_host,streams_directly,streams_transcode",
     [
-        ("avc1.64001f", "mp4a.40.2", "mp4", "https", "scontent.cdninstagram.com", True),
-        ("vp09.00.31.08", "opus", "mp4", "https", "scontent.cdninstagram.com", False),
-        ("avc1.64001f", "mp4a.40.2", "mp4", "m3u8_native", "scontent.cdninstagram.com", False),
-        ("avc1.64001f", "mp4a.40.2", "webm", "https", "scontent.cdninstagram.com", False),
-        ("avc1.64001f", "mp4a.40.2", "mp4", "https", "untrusted.example", False),
+        ("avc1.64001f", "mp4a.40.2", "mp4", "https", "scontent.cdninstagram.com", True, False),
+        ("vp09.00.31.08", "opus", "mp4", "https", "scontent.cdninstagram.com", False, True),
+        ("avc1.64001f", "mp4a.40.2", "mp4", "m3u8_native", "scontent.cdninstagram.com", False, False),
+        ("avc1.64001f", "mp4a.40.2", "webm", "https", "scontent.cdninstagram.com", False, False),
+        ("avc1.64001f", "mp4a.40.2", "mp4", "https", "untrusted.example", False, False),
     ],
 )
 def test_extract_instagram_streams_only_compatible_video_directly(
@@ -311,6 +312,7 @@ def test_extract_instagram_streams_only_compatible_video_directly(
     protocol,
     video_host,
     streams_directly,
+    streams_transcode,
 ):
     class PageResponse:
         text = "<html><title>Instagram video</title></html>"
@@ -343,7 +345,161 @@ def test_extract_instagram_streams_only_compatible_video_directly(
     data = response.get_json()
     assert data["videos"] == [video_url]
     assert data["direct_video"] is streams_directly
+    assert data["stream_transcode"] is streams_transcode
     assert data["download_source"] == IG
+
+
+@pytest.mark.parametrize(
+    "audio_host,streams_transcode",
+    [
+        ("scontent.cdninstagram.com", True),
+        ("untrusted.example", False),
+    ],
+)
+def test_extract_instagram_transcode_includes_only_allowed_audio(
+    client, fake_ydl, monkeypatch, audio_host, streams_transcode
+):
+    class PageResponse:
+        text = "<html><title>Instagram video</title></html>"
+
+        def raise_for_status(self):
+            pass
+
+    video_url = "https://scontent.cdninstagram.com/video.mp4?token=example"
+    audio_url = f"https://{audio_host}/audio.m4a?token=example"
+    monkeypatch.setattr(app_module.requests, "get", lambda *args, **kwargs: PageResponse())
+    monkeypatch.setattr(
+        fake_ydl,
+        "info",
+        {
+            "title": "Instagram video",
+            "formats": [
+                {
+                    "url": video_url,
+                    "vcodec": "vp09.00.31.08",
+                    "acodec": "none",
+                    "ext": "mp4",
+                    "protocol": "https",
+                    "height": 720,
+                    "tbr": 500,
+                },
+                {
+                    "url": audio_url,
+                    "vcodec": "none",
+                    "acodec": "mp4a.40.5",
+                    "ext": "m4a",
+                    "protocol": "https",
+                    "abr": 128,
+                },
+            ],
+        },
+    )
+
+    response = client.post("/api/extract", json={"url": IG})
+
+    assert response.status_code == 200
+    data = response.get_json()
+    assert data["stream_transcode"] is streams_transcode
+    assert data.get("audio_url") == (audio_url if streams_transcode else None)
+
+
+def test_instagram_stream_rejects_urls_outside_cdn(client, monkeypatch):
+    monkeypatch.setattr(app_module, "find_ffmpeg", lambda: "ffmpeg")
+
+    response = client.get(
+        "/api/instagram-stream-download",
+        query_string={"url": "https://example.com/video.mp4"},
+    )
+
+    assert response.status_code == 400
+
+
+def test_instagram_stream_transcodes_and_streams_output(client, monkeypatch):
+    class StreamingResponse:
+        status_code = 200
+        headers = {}
+
+        def __init__(self, chunks):
+            self.chunks = chunks
+            self.closed = False
+
+        def iter_content(self, chunk_size):
+            assert chunk_size == 64 * 1024
+            yield from self.chunks
+
+        def close(self):
+            self.closed = True
+
+    class WritablePipe:
+        def __init__(self):
+            self.data = bytearray()
+            self.closed = False
+
+        def write(self, chunk):
+            self.data.extend(chunk)
+            return len(chunk)
+
+        def close(self):
+            self.closed = True
+
+    class FakeProcess:
+        def __init__(self):
+            self.stdin = WritablePipe()
+            self.stdout = io.BytesIO(b"fragmented-mp4")
+            self.stderr = io.BytesIO()
+            self.returncode = None
+
+        def poll(self):
+            return self.returncode
+
+        def wait(self, timeout=None):
+            self.returncode = 0
+            return self.returncode
+
+        def terminate(self):
+            self.returncode = -15
+
+        def kill(self):
+            self.returncode = -9
+
+    responses = {
+        "audio.m4a": StreamingResponse([b"audio"]),
+        "video.mp4": StreamingResponse([b"video"]),
+    }
+    process = FakeProcess()
+    command = []
+    monkeypatch.setattr(
+        app_module.requests,
+        "get",
+        lambda url, **kwargs: responses[url.rsplit("/", 1)[-1].split("?")[0]],
+    )
+    monkeypatch.setattr(app_module, "find_ffmpeg", lambda: "ffmpeg")
+    monkeypatch.setattr(
+        app_module.subprocess,
+        "Popen",
+        lambda args, **kwargs: command.extend(args) or process,
+    )
+
+    response = client.get(
+        "/api/instagram-stream-download",
+        query_string={
+            "url": "https://scontent.cdninstagram.com/video.mp4?token=video",
+            "audio_url": "https://scontent.cdninstagram.com/audio.m4a?token=audio",
+            "filename": "social-video-1.mp4",
+        },
+        buffered=False,
+    )
+
+    assert response.status_code == 200
+    assert response.mimetype == "video/mp4"
+    assert "social-video-1.mp4" in response.headers["Content-Disposition"]
+    assert next(response.response) == b"fragmented-mp4"
+    response.close()
+    assert bytes(process.stdin.data) == b"video"
+    assert "libx264" in command
+    assert "+frag_keyframe+empty_moov+default_base_moof" in command
+    assert responses["audio.m4a"].closed
+    assert responses["video.mp4"].closed
 
 
 def test_proxy_download_streams_upstream_and_closes_response(client, monkeypatch):
@@ -397,6 +553,8 @@ def test_frontend_has_no_turboscribe_redirect(client):
     assert "rightsConfirm" in html
     assert "data-social-download" in html
     assert "data.direct_video===true" in html
+    assert "/api/instagram-stream-download" in html
+    assert "data.stream_transcode===true" in html
     assert "/api/download-jobs" in html
 
 

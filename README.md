@@ -27,8 +27,9 @@ Poi apri http://localhost:5000 nel browser.
    nessun account Google richiesto all'utente). Prima del download l'utente deve spuntare
    la conferma di avere il diritto di scaricare il video.
 3. I video Instagram progressivi MP4 con tracce H.264/AAC vengono inoltrati in streaming
-   al browser tramite il proxy del server; i formati incompatibili vengono preparati in un job
-   isolato e convertiti in H.264/AAC prima del download. TikTok e YouTube usano job in
+   al browser tramite il proxy del server. I formati video/audio separati o non compatibili
+   vengono convertiti progressivamente in H.264/AAC mentre il browser riceve il file;
+   se lo streaming non è supportato, si usa un job isolato. TikTok e YouTube usano job in
    background; il browser controlla lo stato e scarica il file appena è pronto.
    I job si interrompono dopo 15 minuti:
    in questo modo un job bloccato può terminare con un errore chiaro senza occupare
