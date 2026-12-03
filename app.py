@@ -3,8 +3,10 @@ import io
 import time
 import json
 import os
+import signal
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 import uuid
@@ -20,8 +22,19 @@ app = Flask(__name__)
 
 DOWNLOAD_JOB_TTL_SECONDS = 1800
 MAX_ACTIVE_DOWNLOADS = 1
+DOWNLOAD_WORKER_TIMEOUT_SECONDS = 900
+DOWNLOAD_WORKER_RESULT_PREFIX = "SOCIAL_DOWNLOAD_RESULT:"
+DOWNLOAD_TIMEOUT_MESSAGE = (
+    "La preparazione del video non è terminata entro 15 minuti. "
+    "Il job è stato interrotto; riprova più tardi."
+)
 _download_jobs = {}
 _download_jobs_lock = threading.Lock()
+
+
+class DownloadTimeoutError(DownloadError):
+    pass
+
 
 HEADERS = {
     "User-Agent": (
@@ -373,8 +386,8 @@ def write_youtube_cookies(temp_dir: str):
     return path
 
 
-def prepare_social_media_download(post_url: str):
-    temp_dir = tempfile.mkdtemp(prefix="social-download-")
+def _prepare_social_media_download(post_url: str, temp_dir: str | None = None):
+    temp_dir = temp_dir or tempfile.mkdtemp(prefix="social-download-")
     output_template = os.path.join(temp_dir, "media.%(ext)s")
     options = {
         "quiet": True,
@@ -432,6 +445,96 @@ def prepare_social_media_download(post_url: str):
     return temp_dir, media_path
 
 
+def _terminate_download_worker(worker):
+    if os.name == "posix":
+        try:
+            os.killpg(worker.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+    else:
+        worker.kill()
+    worker.communicate()
+
+
+def _download_worker_entrypoint(post_url: str, temp_dir: str) -> int:
+    try:
+        _, media_path = _prepare_social_media_download(post_url, temp_dir)
+    except DownloadError as error:
+        result = {"error_type": "download", "error": str(error)}
+        exit_code = 1
+    except Exception as error:
+        result = {"error_type": "unexpected", "error": str(error)}
+        exit_code = 1
+    else:
+        result = {"media_path": media_path}
+        exit_code = 0
+
+    print(
+        DOWNLOAD_WORKER_RESULT_PREFIX + json.dumps(result),
+        flush=True,
+    )
+    return exit_code
+
+
+def _parse_download_worker_result(output: str) -> dict:
+    for line in reversed(output.splitlines()):
+        if line.startswith(DOWNLOAD_WORKER_RESULT_PREFIX):
+            return json.loads(line[len(DOWNLOAD_WORKER_RESULT_PREFIX):])
+    raise RuntimeError("Il processo di download non ha restituito un risultato.")
+
+
+def prepare_social_media_download(post_url: str):
+    temp_dir = tempfile.mkdtemp(prefix="social-download-")
+    command = [
+        sys.executable,
+        os.path.abspath(__file__),
+        "--download-worker",
+        post_url,
+        temp_dir,
+    ]
+    worker = None
+    try:
+        worker = subprocess.Popen(
+            command,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            start_new_session=os.name == "posix",
+        )
+        stdout, _ = worker.communicate(timeout=DOWNLOAD_WORKER_TIMEOUT_SECONDS)
+    except subprocess.TimeoutExpired as error:
+        try:
+            _terminate_download_worker(worker)
+        finally:
+            shutil.rmtree(temp_dir, ignore_errors=True)
+        raise DownloadTimeoutError(DOWNLOAD_TIMEOUT_MESSAGE) from error
+    except Exception:
+        if worker is not None and worker.poll() is None:
+            _terminate_download_worker(worker)
+        shutil.rmtree(temp_dir, ignore_errors=True)
+        raise
+
+    try:
+        result = _parse_download_worker_result(stdout)
+        if worker.returncode != 0:
+            error = result.get("error") or "Il processo di download è terminato con un errore."
+            if result.get("error_type") == "download":
+                raise DownloadError(error)
+            raise RuntimeError(error)
+
+        media_path = result.get("media_path")
+        if (
+            not isinstance(media_path, str)
+            or os.path.dirname(os.path.abspath(media_path)) != os.path.abspath(temp_dir)
+            or not os.path.isfile(media_path)
+        ):
+            raise DownloadError("Il processo di download non ha prodotto un file valido.")
+        return temp_dir, media_path
+    except Exception:
+        shutil.rmtree(temp_dir, ignore_errors=True)
+        raise
+
+
 def download_social_media(post_url: str, filename: str):
     temp_dir, media_path = prepare_social_media_download(post_url)
 
@@ -479,11 +582,12 @@ def run_download_job(job_id: str, source_url: str, platform: str):
         temp_dir, media_path = prepare_social_media_download(source_url)
     except DownloadError as error:
         app.logger.error("Download fallito per %s: %s", source_url, error)
-        message = (
-            youtube_error_message(error)
-            if platform == "YouTube"
-            else "Il video non è disponibile pubblicamente o la piattaforma ha bloccato la richiesta."
-        )
+        if isinstance(error, DownloadTimeoutError):
+            message = str(error)
+        elif platform == "YouTube":
+            message = youtube_error_message(error)
+        else:
+            message = "Il video non è disponibile pubblicamente o la piattaforma ha bloccato la richiesta."
         with _download_jobs_lock:
             job = _download_jobs.get(job_id)
             if job:
@@ -741,4 +845,8 @@ def proxy_download():
 
 
 if __name__ == "__main__":
+    if len(sys.argv) > 1 and sys.argv[1] == "--download-worker":
+        if len(sys.argv) != 4:
+            raise SystemExit("Uso: app.py --download-worker URL DIRECTORY")
+        raise SystemExit(_download_worker_entrypoint(sys.argv[2], sys.argv[3]))
     app.run(debug=True, port=5000)

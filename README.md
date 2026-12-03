@@ -30,6 +30,9 @@ Poi apri http://localhost:5000 nel browser.
    il browser controlla lo stato e avvia il download appena il file è pronto. Il server
    inoltra il file (non viene scaricato direttamente dal browser dalla piattaforma),
    evitando blocchi CORS e permettendo di assegnare un nome file corretto.
+   La preparazione viene eseguita in un processo isolato e interrotta dopo 15 minuti:
+   in questo modo un job bloccato può terminare con un errore chiaro senza occupare
+   indefinitamente lo slot di download.
 
 Lo stato dei job è conservato nella memoria del processo; i file pronti scadono dopo
 30 minuti e vengono eliminati alla prima richiesta successiva. È consentito un solo
@@ -45,7 +48,7 @@ sincrono; per YouTube richiede `rights_confirmed=1`.
   YouTube blocca spesso gli IP dei datacenter (come quelli di Render): in quel caso l'app
   mostra un errore chiaro. Non c'è alcuna garanzia che ogni video sia scaricabile. La
   route sincrona legacy e l'analisi possono richiedere più tempo, per questo Gunicorn
-  gira con `--timeout 300`; la UI usa invece il flusso asincrono per i download video.
+  gira con `--timeout 300`; la UI usa il flusso asincrono per i download video.
 - **Contenuti privati o che richiedono login**: se il contenuto non è visibile senza essere
   autenticati, questo strumento non troverà nulla di utile. Non implementa (e non
   dovrebbe implementare) l'uso di credenziali per bypassare il login.

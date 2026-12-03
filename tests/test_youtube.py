@@ -1,4 +1,7 @@
+import json
 import os
+import shutil
+import subprocess
 import sys
 import threading
 import time
@@ -64,17 +67,27 @@ def test_youtube_platform_detection():
     assert app_module.get_platform("https://evilyoutube.com/x") is None
 
 
-def test_download_requires_rights_confirmation(client, fake_ydl):
+def test_download_requires_rights_confirmation(client):
     assert client.get("/api/social-download", query_string={"url": YT}).status_code == 400
     response = client.get("/api/social-download", query_string={"url": YT, "rights_confirmed": "0"})
     assert response.status_code == 400
 
 
-def test_download_with_rights_returns_file_and_cleans_up(client, fake_ydl):
+def test_download_with_rights_returns_file_and_cleans_up(client, monkeypatch, tmp_path):
+    download_dir = tmp_path / "download"
+    download_dir.mkdir()
+    media_path = download_dir / "media.mp4"
+    media_path.write_bytes(b"video")
+    monkeypatch.setattr(
+        app_module,
+        "prepare_social_media_download",
+        lambda source_url: (str(download_dir), str(media_path)),
+    )
     response = client.get("/api/social-download", query_string={"url": YT, "rights_confirmed": "1"})
     assert response.status_code == 200
     assert response.data == b"video"
     assert "attachment" in response.headers["Content-Disposition"]
+    assert not download_dir.exists()
 
 
 def test_async_download_job_polls_and_returns_file(client, monkeypatch, tmp_path):
@@ -121,6 +134,25 @@ def test_async_youtube_download_requires_rights_confirmation(client):
     assert "diritto" in response.get_json()["error"]
 
 
+def test_async_download_timeout_fails_job_and_releases_slot(client, monkeypatch):
+    def timeout_download(source_url):
+        raise app_module.DownloadTimeoutError(app_module.DOWNLOAD_TIMEOUT_MESSAGE)
+
+    monkeypatch.setattr(app_module, "prepare_social_media_download", timeout_download)
+    job_ids = []
+    try:
+        for _ in range(2):
+            response = client.post("/api/download-jobs", json={"url": IG})
+            assert response.status_code == 202
+            job_id = response.get_json()["job_id"]
+            job_ids.append(job_id)
+            job = wait_for_job_status(client, job_id, "failed")
+            assert job["error"] == app_module.DOWNLOAD_TIMEOUT_MESSAGE
+    finally:
+        for job_id in job_ids:
+            app_module.cleanup_download_job(job_id)
+
+
 def test_async_download_job_reports_youtube_failure(client, monkeypatch):
     def fail_download(source_url):
         raise DownloadError("Sign in to confirm you're not a bot")
@@ -138,7 +170,7 @@ def test_async_download_job_reports_youtube_failure(client, monkeypatch):
     app_module.cleanup_download_job(job_id)
 
 
-def test_instagram_vp9_download_is_converted_to_compatible_mp4(client, fake_ydl, monkeypatch):
+def test_instagram_vp9_download_is_converted_to_compatible_mp4(fake_ydl, monkeypatch):
     monkeypatch.setattr(fake_ydl, "info", {"vcodec": "vp09.00.31.08"})
     monkeypatch.setattr(app_module, "find_ffmpeg", lambda: "ffmpeg")
     conversions = []
@@ -151,11 +183,12 @@ def test_instagram_vp9_download_is_converted_to_compatible_mp4(client, fake_ydl,
         return converted_path
 
     monkeypatch.setattr(app_module, "convert_instagram_video_to_h264", convert)
-    response = client.get("/api/social-download", query_string={"url": IG})
+    temp_dir, media_path = app_module._prepare_social_media_download(IG)
 
-    assert response.status_code == 200
-    assert response.data == b"converted video"
+    with open(media_path, "rb") as handle:
+        assert handle.read() == b"converted video"
     assert conversions and conversions[0][1] == "ffmpeg"
+    shutil.rmtree(temp_dir)
 
 
 @pytest.mark.parametrize("codec,needs_conversion", [
@@ -166,11 +199,88 @@ def test_instagram_codec_compatibility(codec, needs_conversion):
     assert app_module.instagram_needs_h264_conversion({"vcodec": codec}) is needs_conversion
 
 
-def test_download_block_returns_clear_error(client, fake_ydl):
-    fake_ydl.error = DownloadError("Sign in to confirm you're not a bot")
+def test_download_block_returns_clear_error(client, monkeypatch):
+    def fail_download(source_url):
+        raise DownloadError("Sign in to confirm you're not a bot")
+
+    monkeypatch.setattr(app_module, "prepare_social_media_download", fail_download)
     response = client.get("/api/social-download", query_string={"url": YT, "rights_confirmed": "1"})
     assert response.status_code == 502
     assert response.get_data(as_text=True) == app_module.YOUTUBE_BLOCK_MESSAGE
+
+
+def test_prepare_download_uses_worker_result(monkeypatch, tmp_path):
+    download_dir = tmp_path / "download"
+    download_dir.mkdir()
+    media_path = download_dir / "media.mp4"
+    media_path.write_bytes(b"video")
+
+    class FinishedWorker:
+        pid = 123
+        returncode = 0
+
+        def communicate(self, timeout=None):
+            result = {"media_path": str(media_path)}
+            return app_module.DOWNLOAD_WORKER_RESULT_PREFIX + json.dumps(result), ""
+
+        def poll(self):
+            return self.returncode
+
+    worker = FinishedWorker()
+    monkeypatch.setattr(app_module.tempfile, "mkdtemp", lambda prefix: str(download_dir))
+    monkeypatch.setattr(app_module.subprocess, "Popen", lambda *args, **kwargs: worker)
+
+    assert app_module.prepare_social_media_download(IG) == (str(download_dir), str(media_path))
+
+
+def test_prepare_download_timeout_kills_worker_and_cleans_up(monkeypatch):
+    class HangingWorker:
+        pid = 123
+        returncode = None
+        temp_dir = None
+
+        def communicate(self, timeout=None):
+            if timeout is not None:
+                raise subprocess.TimeoutExpired("download worker", timeout)
+            return "", ""
+
+        def poll(self):
+            return self.returncode
+
+    worker = HangingWorker()
+    terminated = []
+    def start_worker(command, **kwargs):
+        worker.temp_dir = command[-1]
+        return worker
+
+    monkeypatch.setattr(app_module.subprocess, "Popen", start_worker)
+    monkeypatch.setattr(
+        app_module,
+        "_terminate_download_worker",
+        lambda current_worker: terminated.append(current_worker),
+    )
+    monkeypatch.setattr(app_module, "DOWNLOAD_WORKER_TIMEOUT_SECONDS", 0.01)
+
+    with pytest.raises(app_module.DownloadTimeoutError, match="15 minuti"):
+        app_module.prepare_social_media_download(IG)
+
+    assert terminated == [worker]
+    assert not os.path.exists(worker.temp_dir)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="Requires POSIX process groups")
+def test_terminate_download_worker_kills_process_group():
+    worker = subprocess.Popen(
+        [sys.executable, "-c", "import time; time.sleep(30)"],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        start_new_session=True,
+    )
+
+    app_module._terminate_download_worker(worker)
+
+    assert worker.poll() is not None
 
 
 def test_extract_youtube_ok_has_video_and_no_thumbnail(client, fake_ydl):
@@ -220,12 +330,22 @@ def test_temp_dir_removed_with_cookies(client, fake_ydl, monkeypatch, tmp_path):
     dirs = []
     real = app_module.tempfile.mkdtemp
     monkeypatch.setattr(app_module.tempfile, "mkdtemp", lambda **kw: dirs.append(real(dir=tmp_path, **kw)) or dirs[-1])
+    monkeypatch.setattr(
+        app_module,
+        "prepare_social_media_download",
+        app_module._prepare_social_media_download,
+    )
     assert client.get("/api/social-download", query_string={"url": YT, "rights_confirmed": "1"}).status_code == 200
     assert dirs and not any(os.path.exists(d) for d in dirs)
 
 
-def test_unexpected_error_returns_text_500(client, fake_ydl):
+def test_unexpected_error_returns_text_500(client, fake_ydl, monkeypatch):
     fake_ydl.error = RuntimeError("boom")
+    monkeypatch.setattr(
+        app_module,
+        "prepare_social_media_download",
+        app_module._prepare_social_media_download,
+    )
     response = client.get("/api/social-download", query_string={"url": YT, "rights_confirmed": "1"})
     assert response.status_code == 500
     assert "<html" not in response.get_data(as_text=True).lower()
