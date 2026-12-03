@@ -8,6 +8,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import app as app_module  # noqa: E402
 
 YT = "https://www.youtube.com/watch?v=abc123"
+IG = "https://www.instagram.com/reel/abc123/"
 
 
 @pytest.fixture
@@ -33,13 +34,10 @@ class FakeYDL:
     def extract_info(self, url, download=False):
         if self.error:
             raise self.error
+        if download:
+            with open(self.options["outtmpl"] % {"ext": "mp4"}, "wb") as handle:
+                handle.write(b"video")
         return self.info
-
-    def download(self, urls):
-        if self.error:
-            raise self.error
-        with open(self.options["outtmpl"] % {"ext": "mp4"}, "wb") as handle:
-            handle.write(b"video")
 
 
 @pytest.fixture
@@ -66,6 +64,34 @@ def test_download_with_rights_returns_file_and_cleans_up(client, fake_ydl):
     assert response.status_code == 200
     assert response.data == b"video"
     assert "attachment" in response.headers["Content-Disposition"]
+
+
+def test_instagram_vp9_download_is_converted_to_compatible_mp4(client, fake_ydl, monkeypatch):
+    monkeypatch.setattr(fake_ydl, "info", {"vcodec": "vp09.00.31.08"})
+    monkeypatch.setattr(app_module, "find_ffmpeg", lambda: "ffmpeg")
+    conversions = []
+
+    def convert(media_path, temp_dir, ffmpeg_path):
+        conversions.append((media_path, ffmpeg_path))
+        converted_path = os.path.join(temp_dir, "media-compatible.mp4")
+        with open(converted_path, "wb") as handle:
+            handle.write(b"converted video")
+        return converted_path
+
+    monkeypatch.setattr(app_module, "convert_instagram_video_to_h264", convert)
+    response = client.get("/api/social-download", query_string={"url": IG})
+
+    assert response.status_code == 200
+    assert response.data == b"converted video"
+    assert conversions and conversions[0][1] == "ffmpeg"
+
+
+@pytest.mark.parametrize("codec,needs_conversion", [
+    ("vp09.00.31.08", True),
+    ("avc1.64001f", False),
+])
+def test_instagram_codec_compatibility(codec, needs_conversion):
+    assert app_module.instagram_needs_h264_conversion({"vcodec": codec}) is needs_conversion
 
 
 def test_download_block_returns_clear_error(client, fake_ydl):
