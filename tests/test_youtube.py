@@ -414,7 +414,7 @@ def test_instagram_stream_rejects_urls_outside_cdn(client, monkeypatch):
     assert response.status_code == 400
 
 
-def test_instagram_stream_transcodes_and_streams_output(client, monkeypatch):
+def test_instagram_stream_transcodes_and_streams_output(client, monkeypatch, caplog):
     class StreamingResponse:
         status_code = 200
         headers = {}
@@ -479,6 +479,7 @@ def test_instagram_stream_transcodes_and_streams_output(client, monkeypatch):
         "Popen",
         lambda args, **kwargs: command.extend(args) or process,
     )
+    caplog.set_level("INFO", logger=app_module.app.logger.name)
 
     response = client.get(
         "/api/instagram-stream-download",
@@ -493,13 +494,22 @@ def test_instagram_stream_transcodes_and_streams_output(client, monkeypatch):
     assert response.status_code == 200
     assert response.mimetype == "video/mp4"
     assert "social-video-1.mp4" in response.headers["Content-Disposition"]
-    assert next(response.response) == b"fragmented-mp4"
+    assert b"".join(response.response) == b"fragmented-mp4"
     response.close()
     assert bytes(process.stdin.data) == b"video"
     assert "libx264" in command
     assert "+frag_keyframe+empty_moov+default_base_moof" in command
     assert responses["audio.m4a"].closed
     assert responses["video.mp4"].closed
+    assert "Instagram stream audio metrics: bytes=5" in caplog.text
+    assert "Instagram stream metrics: outcome=complete" in caplog.text
+    assert "video_bytes=5" in caplog.text
+    assert "video_read_seconds=" in caplog.text
+    assert "video_pipe_write_seconds=" in caplog.text
+    assert "ffmpeg_output_wait_seconds=" in caplog.text
+    assert "client_send_wait_seconds=" in caplog.text
+    assert "token=video" not in caplog.text
+    assert "token=audio" not in caplog.text
 
 
 def test_proxy_download_streams_upstream_and_closes_response(client, monkeypatch):

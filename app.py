@@ -899,9 +899,11 @@ def download_instagram_audio(audio_url: str, temp_dir: str) -> str:
     if extension not in {".m4a", ".mp4", ".webm"}:
         extension = ".audio"
     audio_path = os.path.join(temp_dir, f"audio{extension}")
-    response = open_instagram_media_stream(audio_url)
+    started_at = time.monotonic()
+    response = None
     total_bytes = 0
     try:
+        response = open_instagram_media_stream(audio_url)
         content_length = response.headers.get("Content-Length")
         if content_length and content_length.isdigit():
             if int(content_length) > MAX_INSTAGRAM_AUDIO_BYTES:
@@ -915,7 +917,13 @@ def download_instagram_audio(audio_url: str, temp_dir: str) -> str:
                     raise MediaTooLargeError("La traccia audio supera il limite consentito.")
                 audio_file.write(chunk)
     finally:
-        response.close()
+        if response:
+            response.close()
+        app.logger.info(
+            "Instagram stream audio metrics: bytes=%d elapsed_seconds=%.2f",
+            total_bytes,
+            time.monotonic() - started_at,
+        )
     return audio_path
 
 
@@ -973,6 +981,19 @@ def instagram_stream_download():
     producer_errors = []
     cleanup_lock = threading.Lock()
     cleaned = False
+    stream_started_at = time.monotonic()
+    stream_metrics = {
+        "video_open_seconds": 0.0,
+        "video_bytes": 0,
+        "video_read_seconds": 0.0,
+        "video_pipe_write_seconds": 0.0,
+        "video_first_byte_seconds": None,
+        "video_feed_seconds": None,
+        "ffmpeg_output_wait_seconds": 0.0,
+        "client_send_wait_seconds": 0.0,
+        "first_output_seconds": None,
+        "output_bytes": 0,
+    }
 
     def cleanup():
         nonlocal cleaned
@@ -1012,7 +1033,9 @@ def instagram_stream_download():
     try:
         temp_dir = tempfile.mkdtemp(prefix="instagram-stream-")
         audio_path = download_instagram_audio(audio_url, temp_dir) if audio_url else None
+        video_open_started_at = time.monotonic()
         video_response = open_instagram_media_stream(video_url)
+        stream_metrics["video_open_seconds"] = time.monotonic() - video_open_started_at
 
         command = [
             ffmpeg_path,
@@ -1045,12 +1068,33 @@ def instagram_stream_download():
 
         def feed_video():
             try:
-                for chunk in video_response.iter_content(chunk_size=64 * 1024):
+                chunks = iter(video_response.iter_content(chunk_size=64 * 1024))
+                while True:
+                    read_started_at = time.monotonic()
+                    try:
+                        chunk = next(chunks)
+                    except StopIteration:
+                        break
+                    stream_metrics["video_read_seconds"] += (
+                        time.monotonic() - read_started_at
+                    )
                     if chunk:
+                        if stream_metrics["video_first_byte_seconds"] is None:
+                            stream_metrics["video_first_byte_seconds"] = (
+                                time.monotonic() - stream_started_at
+                            )
+                        stream_metrics["video_bytes"] += len(chunk)
+                        write_started_at = time.monotonic()
                         process.stdin.write(chunk)
+                        stream_metrics["video_pipe_write_seconds"] += (
+                            time.monotonic() - write_started_at
+                        )
             except (OSError, requests.RequestException) as error:
                 producer_errors.append(type(error).__name__)
             finally:
+                stream_metrics["video_feed_seconds"] = (
+                    time.monotonic() - stream_started_at
+                )
                 try:
                     process.stdin.close()
                 except (OSError, ValueError):
@@ -1087,6 +1131,8 @@ def instagram_stream_download():
             )
             cleanup()
             return "Impossibile avviare la conversione video. Riprova più tardi.", 502
+        stream_metrics["first_output_seconds"] = time.monotonic() - stream_started_at
+        stream_metrics["output_bytes"] = len(first_chunk)
     except MediaTooLargeError as error:
         cleanup()
         return str(error), 413
@@ -1108,16 +1154,35 @@ def instagram_stream_download():
         return "Impossibile avviare il download. Riprova più tardi.", 503
 
     def generate():
+        outcome = "failed"
         try:
+            yield_started_at = time.monotonic()
             yield first_chunk
+            stream_metrics["client_send_wait_seconds"] += (
+                time.monotonic() - yield_started_at
+            )
             while True:
+                output_read_started_at = time.monotonic()
                 chunk = process.stdout.read1(64 * 1024)
+                stream_metrics["ffmpeg_output_wait_seconds"] += (
+                    time.monotonic() - output_read_started_at
+                )
                 if not chunk:
                     break
+                stream_metrics["output_bytes"] += len(chunk)
+                yield_started_at = time.monotonic()
                 yield chunk
+                stream_metrics["client_send_wait_seconds"] += (
+                    time.monotonic() - yield_started_at
+                )
             producer_thread.join()
             return_code = process.wait()
             stderr_thread.join()
+            outcome = (
+                "complete"
+                if return_code == 0 and not producer_errors
+                else "failed"
+            )
             if return_code != 0 or producer_errors:
                 message = re.sub(
                     r"https?://\S+",
@@ -1130,7 +1195,38 @@ def instagram_stream_download():
                     producer_errors,
                     message or "nessun dettaglio fornito",
                 )
+        except GeneratorExit:
+            outcome = "client_disconnected"
+            raise
         finally:
+            app.logger.info(
+                "Instagram stream metrics: outcome=%s total_seconds=%.2f "
+                "video_open_seconds=%.2f video_first_byte_seconds=%s "
+                "video_bytes=%d video_read_seconds=%.2f "
+                "video_pipe_write_seconds=%.2f video_feed_seconds=%s "
+                "ffmpeg_output_wait_seconds=%.2f client_send_wait_seconds=%.2f "
+                "first_output_seconds=%.2f output_bytes=%d",
+                outcome,
+                time.monotonic() - stream_started_at,
+                stream_metrics["video_open_seconds"],
+                (
+                    f'{stream_metrics["video_first_byte_seconds"]:.2f}'
+                    if stream_metrics["video_first_byte_seconds"] is not None
+                    else "n/a"
+                ),
+                stream_metrics["video_bytes"],
+                stream_metrics["video_read_seconds"],
+                stream_metrics["video_pipe_write_seconds"],
+                (
+                    f'{stream_metrics["video_feed_seconds"]:.2f}'
+                    if stream_metrics["video_feed_seconds"] is not None
+                    else "n/a"
+                ),
+                stream_metrics["ffmpeg_output_wait_seconds"],
+                stream_metrics["client_send_wait_seconds"],
+                stream_metrics["first_output_seconds"],
+                stream_metrics["output_bytes"],
+            )
             cleanup()
 
     response = Response(
