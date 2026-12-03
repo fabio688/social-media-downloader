@@ -26,11 +26,11 @@ Poi apri http://localhost:5000 nel browser.
    Per YouTube il server usa direttamente `yt-dlp` e FFmpeg (nessun servizio esterno,
    nessun account Google richiesto all'utente). Prima del download l'utente deve spuntare
    la conferma di avere il diritto di scaricare il video.
-3. I download di Instagram, TikTok e YouTube vengono eseguiti come job in background:
-   il browser controlla lo stato e avvia il download appena il file è pronto. Il server
-   inoltra il file (non viene scaricato direttamente dal browser dalla piattaforma),
-   evitando blocchi CORS e permettendo di assegnare un nome file corretto.
-   La preparazione viene eseguita in un processo isolato e interrotta dopo 15 minuti:
+3. I video Instagram progressivi MP4 con tracce H.264/AAC vengono inoltrati in streaming
+   al browser tramite il proxy del server; i formati incompatibili vengono preparati in un job
+   isolato e convertiti in H.264/AAC prima del download. TikTok e YouTube usano job in
+   background; il browser controlla lo stato e scarica il file appena è pronto.
+   I job si interrompono dopo 15 minuti:
    in questo modo un job bloccato può terminare con un errore chiaro senza occupare
    indefinitamente lo slot di download.
 

@@ -125,6 +125,15 @@ def is_allowed_media_url(url: str) -> bool:
     )
 
 
+def is_directly_streamable_instagram_format(video_format: dict) -> bool:
+    return (
+        is_quicktime_format(video_format)
+        and video_format.get("ext") == "mp4"
+        and video_format.get("protocol") == "https"
+        and is_allowed_media_url(video_format.get("url") or "")
+    )
+
+
 def extract_media(post_url: str) -> dict:
     # requests segue i redirect di lnkd.in e resp.text e' il contenuto dell'URL finale.
     resp = requests.get(post_url, headers=HEADERS, timeout=15, allow_redirects=True)
@@ -194,7 +203,7 @@ def extract_media(post_url: str) -> dict:
 
 
 def extract_social_media(post_url: str) -> dict:
-    result = {"title": None, "images": [], "videos": []}
+    result = {"title": None, "images": [], "videos": [], "direct_video": False}
 
     if get_platform(post_url) != "YouTube":
         response = requests.get(post_url, headers=HEADERS, timeout=15, allow_redirects=True)
@@ -266,9 +275,18 @@ def extract_social_media(post_url: str) -> dict:
         reverse=True,
     )
     if video_formats:
-        result["videos"].append(video_formats[0]["url"])
+        selected_video = video_formats[0]
+        result["videos"].append(selected_video["url"])
+        result["direct_video"] = (
+            get_platform(post_url) == "Instagram"
+            and is_directly_streamable_instagram_format(selected_video)
+        )
     elif info.get("url") and info.get("vcodec") not in {None, "none"}:
         result["videos"].append(info["url"])
+        result["direct_video"] = (
+            get_platform(post_url) == "Instagram"
+            and is_directly_streamable_instagram_format(info)
+        )
     return result
 
 
@@ -831,16 +849,25 @@ def proxy_download():
         return f"Errore durante il download del file: {exc}", 502
 
     content_type = upstream.headers.get("Content-Type", "application/octet-stream")
+    response_headers = {
+        "Content-Disposition": f'attachment; filename="{filename}"',
+    }
+    content_length = upstream.headers.get("Content-Length")
+    if content_length and content_length.isdigit():
+        response_headers["Content-Length"] = content_length
 
     def generate():
-        for chunk in upstream.iter_content(chunk_size=8192):
-            if chunk:
-                yield chunk
+        try:
+            for chunk in upstream.iter_content(chunk_size=8192):
+                if chunk:
+                    yield chunk
+        finally:
+            upstream.close()
 
     return Response(
         generate(),
         content_type=content_type,
-        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        headers=response_headers,
     )
 
 

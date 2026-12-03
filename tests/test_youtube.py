@@ -291,6 +291,99 @@ def test_extract_youtube_ok_has_video_and_no_thumbnail(client, fake_ydl):
     assert data["download_source"] == YT
 
 
+@pytest.mark.parametrize(
+    "video_codec,audio_codec,extension,protocol,video_host,streams_directly",
+    [
+        ("avc1.64001f", "mp4a.40.2", "mp4", "https", "scontent.cdninstagram.com", True),
+        ("vp09.00.31.08", "opus", "mp4", "https", "scontent.cdninstagram.com", False),
+        ("avc1.64001f", "mp4a.40.2", "mp4", "m3u8_native", "scontent.cdninstagram.com", False),
+        ("avc1.64001f", "mp4a.40.2", "webm", "https", "scontent.cdninstagram.com", False),
+        ("avc1.64001f", "mp4a.40.2", "mp4", "https", "untrusted.example", False),
+    ],
+)
+def test_extract_instagram_streams_only_compatible_video_directly(
+    client,
+    fake_ydl,
+    monkeypatch,
+    video_codec,
+    audio_codec,
+    extension,
+    protocol,
+    video_host,
+    streams_directly,
+):
+    class PageResponse:
+        text = "<html><title>Instagram video</title></html>"
+
+        def raise_for_status(self):
+            pass
+
+    video_url = f"https://{video_host}/video.mp4?token=example"
+    monkeypatch.setattr(app_module.requests, "get", lambda *args, **kwargs: PageResponse())
+    monkeypatch.setattr(
+        fake_ydl,
+        "info",
+        {
+            "title": "Instagram video",
+            "formats": [{
+                "url": video_url,
+                "vcodec": video_codec,
+                "acodec": audio_codec,
+                "ext": extension,
+                "protocol": protocol,
+                "height": 720,
+                "tbr": 500,
+            }],
+        },
+    )
+
+    response = client.post("/api/extract", json={"url": IG})
+
+    assert response.status_code == 200
+    data = response.get_json()
+    assert data["videos"] == [video_url]
+    assert data["direct_video"] is streams_directly
+    assert data["download_source"] == IG
+
+
+def test_proxy_download_streams_upstream_and_closes_response(client, monkeypatch):
+    class StreamingResponse:
+        headers = {"Content-Type": "video/mp4", "Content-Length": "5"}
+
+        def __init__(self):
+            self.closed = False
+
+        def raise_for_status(self):
+            pass
+
+        def iter_content(self, chunk_size):
+            assert chunk_size == 8192
+            yield b"video"
+
+        def close(self):
+            self.closed = True
+
+    upstream = StreamingResponse()
+    monkeypatch.setattr(app_module.requests, "get", lambda *args, **kwargs: upstream)
+
+    response = client.get(
+        "/api/proxy-download",
+        query_string={
+            "url": "https://scontent.cdninstagram.com/video.mp4?token=example",
+            "filename": "social-video-1.mp4",
+        },
+        buffered=False,
+    )
+
+    assert response.status_code == 200
+    assert response.mimetype == "video/mp4"
+    assert response.headers["Content-Length"] == "5"
+    assert "social-video-1.mp4" in response.headers["Content-Disposition"]
+    assert next(response.response) == b"video"
+    response.close()
+    assert upstream.closed
+
+
 def test_extract_youtube_block_returns_clear_error(client, fake_ydl):
     fake_ydl.error = DownloadError("HTTP Error 429")
     response = client.post("/api/extract", json={"url": YT})
@@ -303,6 +396,7 @@ def test_frontend_has_no_turboscribe_redirect(client):
     assert "turboscribe" not in html.lower()
     assert "rightsConfirm" in html
     assert "data-social-download" in html
+    assert "data.direct_video===true" in html
     assert "/api/download-jobs" in html
 
 
