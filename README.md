@@ -65,7 +65,8 @@ sincrono; per YouTube richiede `rights_confirmed=1`.
   ricodificati in H.264/AAC MP4 tramite FFmpeg.
   Per diagnosticare la durata, i log riportano byte e tempi delle fasi audio/video,
   della lettura della sorgente, dell'invio a FFmpeg, dell'attesa dell'output FFmpeg,
-  dell'invio al browser e del primo output; non includono gli URL firmati dei media.
+  dell'invio al browser e del primo output. I log HTTP includono solo il percorso,
+  non la query string con gli URL firmati dei media.
 - **Le piattaforme cambiano spesso la struttura delle pagine**: è normale che, nel tempo,
   questo script smetta di funzionare e vada aggiornato.
 - **Termini di servizio**: LinkedIn vieta lo scraping automatizzato nei suoi Termini

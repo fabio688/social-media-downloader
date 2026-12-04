@@ -1,5 +1,6 @@
 import re
 import io
+import logging
 import time
 import json
 import os
@@ -19,6 +20,7 @@ from yt_dlp import YoutubeDL
 from yt_dlp.utils import DownloadError
 
 app = Flask(__name__)
+app.logger.setLevel(logging.INFO)
 
 DOWNLOAD_JOB_TTL_SECONDS = 1800
 MAX_ACTIVE_DOWNLOADS = 1
