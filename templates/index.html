@@ -2,7 +2,7 @@
 <html lang="it">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Social Media Downloader · Antea Tools</title>
 <meta name="description" content="Scarica foto e video pubblici da Instagram, TikTok, LinkedIn e YouTube incollando il link del contenuto.">
 <meta name="theme-color" content="#f5f7fa">
@@ -19,16 +19,18 @@
   --ease:cubic-bezier(.2,.8,.2,1);--fast:.16s;
 }
 *{box-sizing:border-box}
-html{-webkit-text-size-adjust:100%}
-body{margin:0;min-height:100vh;color:var(--ink);font:16px/1.5 'DM Sans',system-ui,sans-serif;background:var(--ground);background-image:radial-gradient(1200px 520px at 50% -180px,#dce9ff 0,#dce9ff00 70%)}
+html{-webkit-text-size-adjust:100%;text-size-adjust:100%}
+body{margin:0;min-height:100vh;min-height:100dvh;overflow-x:clip;overflow-wrap:break-word;color:var(--ink);font:16px/1.5 'DM Sans',system-ui,sans-serif;background:var(--ground);background-image:radial-gradient(1200px 520px at 50% -180px,#dce9ff 0,#dce9ff00 70%)}
 .skip-link{position:absolute;left:16px;top:-60px;padding:10px 14px;border-radius:var(--radius-s);color:#fff;background:var(--ink);font-weight:600;text-decoration:none;z-index:10}
 .skip-link:focus{top:12px}
 :focus-visible{outline:3px solid var(--blue);outline-offset:2px}
-.shell{width:min(820px,calc(100% - 40px));margin:0 auto;padding:24px 0 40px}
+.shell{width:min(820px,calc(100% - 40px));margin:0 auto;padding:max(24px,env(safe-area-inset-top)) 0 max(40px,env(safe-area-inset-bottom))}
+img,svg{max-width:100%}
+button,a,input,label{touch-action:manipulation;-webkit-tap-highlight-color:transparent}
 
 /* Header */
 .site-header{display:flex;align-items:center;justify-content:space-between;gap:16px;margin-bottom:clamp(44px,8vw,76px)}
-.brand{display:flex;align-items:center;gap:11px;font:700 16px 'Space Grotesk',sans-serif;letter-spacing:-.01em}
+.brand{display:flex;align-items:center;gap:11px;min-width:0;font:700 16px 'Space Grotesk',sans-serif;letter-spacing:-.01em}
 .brand img{width:34px;height:34px;border-radius:10px;box-shadow:0 6px 16px #1769e033}
 .status-pill{display:flex;align-items:center;gap:8px;padding:6px 12px;border:1px solid var(--line);border-radius:999px;color:var(--muted);background:#ffffffb3;font-size:12px;font-weight:500}
 .status-pill:before{content:'';width:7px;height:7px;border-radius:50%;background:var(--green);box-shadow:0 0 0 4px #1f9d6322}
@@ -43,7 +45,7 @@ h1{max-width:640px;margin:0;font:700 clamp(38px,6.4vw,64px)/1 'Space Grotesk',sa
 .field-label{display:block;margin:0 0 10px 2px;font-size:13px;font-weight:600;color:var(--ink)}
 .input-row{display:flex;gap:10px}
 .field{position:relative;flex:1;min-width:0}
-.field input{width:100%;height:56px;border:1px solid var(--line);border-radius:var(--radius-m);padding:0 56px 0 46px;color:var(--ink);background:#fbfcfe;font:15px 'DM Sans',sans-serif;outline:none;transition:border-color var(--fast),box-shadow var(--fast),background var(--fast)}
+.field input{width:100%;height:56px;border:1px solid var(--line);border-radius:var(--radius-m);padding:0 56px 0 46px;color:var(--ink);background:#fbfcfe;font:16px 'DM Sans',sans-serif;text-overflow:ellipsis;outline:none;transition:border-color var(--fast),box-shadow var(--fast),background var(--fast)}
 .field input::placeholder{color:var(--faint)}
 .field input:hover{border-color:#cdd6e3}
 .field input:focus{border-color:#7ca9ee;background:#fff;box-shadow:0 0 0 4px var(--blue-ring)}
@@ -70,11 +72,11 @@ h1{max-width:640px;margin:0;font:700 clamp(38px,6.4vw,64px)/1 'Space Grotesk',sa
 .platform[data-platform="instagram"]{--dot:#e1306c}.platform[data-platform="tiktok"]{--dot:#121a2b}.platform[data-platform="youtube"]{--dot:#ff0000}.platform[data-platform="linkedin"]{--dot:#0a66c2}
 .platform.active{color:var(--ink);border-color:#a8c6f5;background:var(--blue-soft)}
 
-.rights{display:none;gap:10px;align-items:flex-start;margin-top:16px;padding:12px 14px;border-radius:var(--radius-s);background:#f5f7fb;color:var(--muted);font-size:13px;line-height:1.5;cursor:pointer}
+.rights{display:none;overflow-wrap:anywhere;gap:10px;align-items:flex-start;margin-top:16px;padding:12px 14px;border-radius:var(--radius-s);background:#f5f7fb;color:var(--muted);font-size:13px;line-height:1.5;cursor:pointer}
 .rights.show{display:flex}
 .rights input{width:18px;height:18px;flex:none;margin:1px 0 0;accent-color:var(--blue);cursor:pointer}
 
-.status{display:flex;align-items:flex-start;gap:9px;min-height:22px;margin:16px 2px 0;color:var(--muted);font-size:14px}
+.status{display:flex;align-items:flex-start;gap:9px;min-width:0;overflow-wrap:anywhere;min-height:22px;margin:16px 2px 0;color:var(--muted);font-size:14px}
 .status:empty{display:none}
 .status.info:before,.status.error:before{content:'';flex:none;width:8px;height:8px;margin-top:7px;border-radius:50%;background:var(--blue)}
 .status.error{margin-left:0;margin-right:0;padding:10px 12px;border-radius:var(--radius-s);color:var(--red);background:var(--red-soft)}
@@ -88,7 +90,7 @@ h1{max-width:640px;margin:0;font:700 clamp(38px,6.4vw,64px)/1 'Space Grotesk',sa
 .media-item img,.placeholder{width:64px;height:64px;flex:none;border-radius:var(--radius-s);object-fit:cover;background:var(--blue-soft)}
 .placeholder{display:grid;place-items:center;color:var(--blue)}
 .placeholder svg{width:22px;height:22px}
-.label{display:flex;flex-direction:column;min-width:0;flex:1;font-size:15px;font-weight:600}
+.label{display:flex;flex-direction:column;min-width:0;flex:1;overflow-wrap:anywhere;font-size:15px;font-weight:600}
 .label small{color:var(--faint);font-size:12px;font-weight:500}
 .download-btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:44px;border-radius:var(--radius-s);padding:0 16px;color:#fff;background:var(--blue);font-size:14px;font-weight:700;text-decoration:none;white-space:nowrap;transition:background var(--fast),transform var(--fast) var(--ease)}
 .download-btn svg{width:16px;height:16px}
@@ -104,7 +106,13 @@ h1{max-width:640px;margin:0;font:700 clamp(38px,6.4vw,64px)/1 'Space Grotesk',sa
 .site-footer{margin-top:clamp(44px,8vw,72px);color:var(--faint);font-size:12px;text-align:center}
 
 @media(max-width:640px){
-  .shell{width:calc(100% - 32px);padding-top:16px}
+  .shell{width:calc(100% - 32px);padding-top:max(16px,env(safe-area-inset-top))}
+  .site-header{margin-bottom:36px}
+  h1{font-size:clamp(32px,9.5vw,40px);line-height:1.05}
+  .intro{margin:14px 0 22px}
+  .workbench{border-radius:18px}
+  .field input{height:54px}
+  .primary{height:54px}
   .status-pill{display:none}
   .intro{font-size:15px}
   .input-row{flex-direction:column}
@@ -113,6 +121,14 @@ h1{max-width:640px;margin:0;font:700 clamp(38px,6.4vw,64px)/1 'Space Grotesk',sa
   .media-item{gap:12px}
   .media-item img,.placeholder{width:52px;height:52px}
   .download-btn{padding:0 13px}
+}
+@media(max-width:360px){
+  .shell{width:calc(100% - 24px)}
+  .brand{font-size:15px}
+  .media-item{padding:8px;gap:10px}
+  .media-item img,.placeholder{width:44px;height:44px}
+  .download-btn{width:44px;padding:0}
+  .download-btn span{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
 }
 @media(prefers-reduced-motion:reduce){
   *,*:before,*:after{transition:none!important;animation-duration:1.5s!important}
