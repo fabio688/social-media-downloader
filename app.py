@@ -1277,6 +1277,33 @@ def instagram_stream_download():
     return response
 
 
+@app.route("/api/_diag/instagram-formats")
+def diag_instagram_formats():
+    # TEMPORANEO: elenco formati visto dal server (senza URL firmati), da rimuovere.
+    url = request.args.get("url", "").strip()
+    if get_platform(url) != "Instagram":
+        return jsonify({"error": "solo Instagram"}), 400
+    options = {"quiet": True, "no_warnings": True, "skip_download": True, "noplaylist": True,
+               "http_headers": HEADERS, "ignore_no_formats_error": True}
+    try:
+        import curl_cffi  # noqa: F401
+        from yt_dlp.networking.impersonate import ImpersonateTarget
+        options["impersonate"] = ImpersonateTarget("chrome", "123", "macos", "14")
+    except ImportError:
+        pass
+    import yt_dlp
+    with YoutubeDL(options) as downloader:
+        info = downloader.extract_info(url, download=False)
+    keys = ("format_id", "ext", "vcodec", "acodec", "protocol", "width", "height", "tbr", "abr")
+    return jsonify({
+        "yt_dlp": yt_dlp.version.__version__,
+        "formats": [
+            {**{k: f.get(k) for k in keys}, "host": urlparse(f.get("url") or "").hostname}
+            for f in info.get("formats") or []
+        ],
+    })
+
+
 @app.route("/api/proxy-download")
 def proxy_download():
     """Scarica il file media lato server e lo inoltra al browser, evitando problemi di CORS
