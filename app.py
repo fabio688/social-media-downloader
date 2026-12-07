@@ -1295,7 +1295,18 @@ def diag_instagram_formats():
     with YoutubeDL(options) as downloader:
         info = downloader.extract_info(url, download=False)
     keys = ("format_id", "ext", "vcodec", "acodec", "protocol", "width", "height", "tbr", "abr")
+    probes = {}
+    ffmpeg_path = find_ffmpeg()
+    for f in info.get("formats") or []:
+        if ffmpeg_path and not str(f.get("format_id")).startswith("dash"):
+            try:
+                out = subprocess.run([ffmpeg_path, "-hide_banner", "-i", f["url"]],
+                                     capture_output=True, text=True, timeout=20).stderr
+            except subprocess.TimeoutExpired:
+                out = "timeout"
+            probes[f["format_id"]] = [line.strip()[:90] for line in out.splitlines() if "Stream" in line]
     return jsonify({
+        "probes": probes,
         "yt_dlp": yt_dlp.version.__version__,
         "formats": [
             {**{k: f.get(k) for k in keys}, "host": urlparse(f.get("url") or "").hostname}
