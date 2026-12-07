@@ -346,7 +346,7 @@ def test_extract_instagram_streams_only_compatible_video_directly(
     assert data["videos"] == [video_url]
     assert data["direct_video"] is streams_directly
     assert data["stream_remux"] is streams_remux
-    assert data["stream_container"] == ("mkv" if streams_remux else None)
+    assert data["stream_container"] == ("mp4" if streams_remux else None)
     assert data["download_source"] == IG
 
 
@@ -401,7 +401,7 @@ def test_extract_instagram_remux_includes_only_allowed_audio(
     assert response.status_code == 200
     data = response.get_json()
     assert data["stream_remux"] is streams_remux
-    assert data["stream_container"] == ("mkv" if streams_remux else None)
+    assert data["stream_container"] == ("mp4" if streams_remux else None)
     assert data.get("audio_url") == (audio_url if streams_remux else None)
 
 
@@ -447,7 +447,7 @@ def test_instagram_stream_remuxes_without_reencoding(client, monkeypatch, caplog
     class FakeProcess:
         def __init__(self):
             self.stdin = WritablePipe()
-            self.stdout = io.BytesIO(b"matroska-stream")
+            self.stdout = io.BytesIO(b"fragmented-mp4")
             self.stderr = io.BytesIO()
             self.returncode = None
 
@@ -488,20 +488,21 @@ def test_instagram_stream_remuxes_without_reencoding(client, monkeypatch, caplog
         query_string={
             "url": "https://scontent.cdninstagram.com/video.mp4?token=video",
             "audio_url": "https://scontent.cdninstagram.com/audio.m4a?token=audio",
-            "filename": "social-video-1.mp4",
+            "filename": "social-video-1.mkv",
         },
         buffered=False,
     )
 
     assert response.status_code == 200
-    assert response.mimetype == "video/x-matroska"
-    assert "social-video-1.mkv" in response.headers["Content-Disposition"]
-    assert b"".join(response.response) == b"matroska-stream"
+    assert response.mimetype == "video/mp4"
+    assert "social-video-1.mp4" in response.headers["Content-Disposition"]
+    assert b"".join(response.response) == b"fragmented-mp4"
     response.close()
     assert bytes(process.stdin.data) == b"video"
     assert command[command.index("-c:v") + 1] == "copy"
     assert command[command.index("-c:a") + 1] == "copy"
-    assert command[command.index("-f") + 1] == "matroska"
+    assert "+frag_keyframe+empty_moov+default_base_moof" in command
+    assert command[command.index("-f") + 1] == "mp4"
     assert "libx264" not in command
     assert responses["audio.m4a"].closed
     assert responses["video.mp4"].closed
@@ -570,7 +571,7 @@ def test_frontend_has_no_turboscribe_redirect(client):
     assert "/api/instagram-stream-download" in html
     assert "data.stream_remux===true" in html
     assert "data-stream-remux" in html
-    assert "social-${kind}-${i+1}.${extension}" in html
+    assert "extension=kind==='immagine'?'jpg':'mp4'" in html
     assert "/api/download-jobs" in html
 
 

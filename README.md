@@ -28,9 +28,10 @@ Poi apri http://localhost:5000 nel browser.
    la conferma di avere il diritto di scaricare il video.
 3. I video Instagram progressivi MP4 con tracce H.264/AAC vengono inoltrati direttamente
    al browser tramite il proxy del server. Per gli altri MP4 HTTPS supportati, FFmpeg unisce
-   le tracce in streaming in un file MKV copiando i codec originali, senza ricodificare il
-   video. Questo mantiene la qualità sorgente e riduce l'attesa, ma la riproduzione MKV
-   dipende dal lettore usato. Se il formato non supporta lo streaming, si usa un job isolato.
+   le tracce in streaming in un file MP4 copiando i codec originali, senza ricodificare il
+   video. Questo mantiene la qualità sorgente e riduce l'attesa; il contenitore MP4 non
+   converte però i codec, quindi la riproduzione dipende dal supporto del lettore ai codec
+   originali (per esempio VP9). Se il formato non supporta lo streaming, si usa un job isolato.
    TikTok e YouTube usano job in background; il browser controlla lo stato e scarica il file
    appena è pronto.
    I job si interrompono dopo 15 minuti:
@@ -64,9 +65,10 @@ sincrono; per YouTube richiede `rights_confirmed=1`.
   FFmpeg e rendilo disponibile nel `PATH` se il formato selezionato richiede l'unione
   di tracce audio e video.
 - **Instagram**: gli MP4 HTTPS gestiti in streaming che richiedono l'unione delle tracce
-  vengono consegnati in MKV senza ricodifica, per evitare l'attesa della conversione; alcuni
-  lettori potrebbero richiedere un'app compatibile con Matroska. I formati non gestibili in
-  streaming usano ancora il job di preparazione.
+  vengono consegnati in MP4 senza ricodifica, per evitare l'attesa della conversione. I codec
+  originali restano invariati: un MP4 che contiene VP9, per esempio, richiede un lettore che
+  supporti VP9 in MP4; il solo suffisso `.mp4` non garantisce la compatibilità universale.
+  I formati non gestibili in streaming usano ancora il job di preparazione.
   Per diagnosticare la durata, i log riportano byte e tempi delle fasi audio/video,
   della lettura della sorgente, dell'invio a FFmpeg, dell'attesa dell'output FFmpeg,
   dell'invio al browser e del primo output. I log HTTP includono solo il percorso,

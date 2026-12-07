@@ -187,10 +187,10 @@ def instagram_stream_options(video_format: dict, formats: list[dict]) -> dict:
             return {}
         return {
             "stream_remux": True,
-            "stream_container": "mkv",
+            "stream_container": "mp4",
             "audio_url": selected_audio["url"],
         }
-    return {"stream_remux": True, "stream_container": "mkv"}
+    return {"stream_remux": True, "stream_container": "mp4"}
 
 
 def extract_media(post_url: str) -> dict:
@@ -947,7 +947,7 @@ def instagram_stream_download():
     )
     if not filename or filename in {".mp4", ".mkv"}:
         filename = "instagram-video.mp4"
-    filename = os.path.splitext(filename)[0] + ".mkv"
+    filename = os.path.splitext(filename)[0] + ".mp4"
 
     if not is_allowed_instagram_media_url(video_url):
         return "URL video Instagram non consentito.", 400
@@ -1056,8 +1056,9 @@ def instagram_stream_download():
             "-map", "1:a:0" if audio_path else "0:a?",
             "-c:v", "copy",
             "-c:a", "copy",
+            "-movflags", "+frag_keyframe+empty_moov+default_base_moof",
             "-flush_packets", "1",
-            "-f", "matroska",
+            "-f", "mp4",
             "pipe:1",
         ])
         process = subprocess.Popen(
@@ -1232,7 +1233,7 @@ def instagram_stream_download():
 
     response = Response(
         generate(),
-        mimetype="video/x-matroska",
+        mimetype="video/mp4",
         headers={
             "Content-Disposition": f'attachment; filename="{filename}"',
             "Cache-Control": "no-store",
