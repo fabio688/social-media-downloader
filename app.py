@@ -33,7 +33,7 @@ DOWNLOAD_TIMEOUT_MESSAGE = (
 MAX_INSTAGRAM_AUDIO_BYTES = 25 * 1024 * 1024
 _download_jobs = {}
 _download_jobs_lock = threading.Lock()
-_active_stream_transcodes = 0
+_active_stream_remuxes = 0
 
 
 class DownloadTimeoutError(DownloadError):
@@ -185,8 +185,12 @@ def instagram_stream_options(video_format: dict, formats: list[dict]) -> dict:
         selected_audio = audio_formats[0]
         if not is_streamable_instagram_audio_format(selected_audio):
             return {}
-        return {"stream_transcode": True, "audio_url": selected_audio["url"]}
-    return {"stream_transcode": True}
+        return {
+            "stream_remux": True,
+            "stream_container": "mkv",
+            "audio_url": selected_audio["url"],
+        }
+    return {"stream_remux": True, "stream_container": "mkv"}
 
 
 def extract_media(post_url: str) -> dict:
@@ -263,7 +267,8 @@ def extract_social_media(post_url: str) -> dict:
         "images": [],
         "videos": [],
         "direct_video": False,
-        "stream_transcode": False,
+        "stream_remux": False,
+        "stream_container": None,
     }
 
     if get_platform(post_url) != "YouTube":
@@ -777,7 +782,7 @@ def start_download_job():
             job["status"] in {"queued", "running"}
             for job in _download_jobs.values()
         )
-        if active_jobs + _active_stream_transcodes >= MAX_ACTIVE_DOWNLOADS:
+        if active_jobs + _active_stream_remuxes >= MAX_ACTIVE_DOWNLOADS:
             return jsonify({"error": "È già in corso un altro download. Riprova tra poco."}), 429
 
         job_id = uuid.uuid4().hex
@@ -931,7 +936,7 @@ def download_instagram_audio(audio_url: str, temp_dir: str) -> str:
 
 @app.route("/api/instagram-stream-download")
 def instagram_stream_download():
-    global _active_stream_transcodes
+    global _active_stream_remuxes
 
     video_url = request.args.get("url", "").strip()
     audio_url = request.args.get("audio_url", "").strip() or None
@@ -940,10 +945,9 @@ def instagram_stream_download():
         "_",
         os.path.basename(request.args.get("filename") or "instagram-video.mp4"),
     )
-    if not filename or filename == ".mp4":
+    if not filename or filename in {".mp4", ".mkv"}:
         filename = "instagram-video.mp4"
-    if not filename.lower().endswith(".mp4"):
-        filename += ".mp4"
+    filename = os.path.splitext(filename)[0] + ".mkv"
 
     if not is_allowed_instagram_media_url(video_url):
         return "URL video Instagram non consentito.", 400
@@ -952,27 +956,27 @@ def instagram_stream_download():
 
     ffmpeg_path = find_ffmpeg()
     if not ffmpeg_path:
-        return "FFmpeg non è disponibile per convertire questo video.", 503
+        return "FFmpeg non è disponibile per unire le tracce video.", 503
 
     with _download_jobs_lock:
         active_jobs = sum(
             job["status"] in {"queued", "running"}
             for job in _download_jobs.values()
         )
-        if active_jobs + _active_stream_transcodes >= MAX_ACTIVE_DOWNLOADS:
+        if active_jobs + _active_stream_remuxes >= MAX_ACTIVE_DOWNLOADS:
             return "È già in corso un altro download. Riprova tra poco.", 429
-        _active_stream_transcodes += 1
+        _active_stream_remuxes += 1
 
     capacity_released = False
 
     def release_capacity():
         nonlocal capacity_released
-        global _active_stream_transcodes
+        global _active_stream_remuxes
         with _download_jobs_lock:
             if capacity_released:
                 return
             capacity_released = True
-            _active_stream_transcodes -= 1
+            _active_stream_remuxes -= 1
 
     temp_dir = None
     video_response = None
@@ -1050,15 +1054,10 @@ def instagram_stream_download():
         command.extend([
             "-map", "0:v:0",
             "-map", "1:a:0" if audio_path else "0:a?",
-            "-c:v", "libx264",
-            "-preset", "ultrafast",
-            "-crf", "23",
-            "-pix_fmt", "yuv420p",
-            "-c:a", "aac",
-            "-b:a", "128k",
-            "-movflags", "+frag_keyframe+empty_moov+default_base_moof",
+            "-c:v", "copy",
+            "-c:a", "copy",
             "-flush_packets", "1",
-            "-f", "mp4",
+            "-f", "matroska",
             "pipe:1",
         ])
         process = subprocess.Popen(
@@ -1132,7 +1131,7 @@ def instagram_stream_download():
                 message or "nessun dettaglio fornito",
             )
             cleanup()
-            return "Impossibile avviare la conversione video. Riprova più tardi.", 502
+            return "Impossibile unire le tracce video. Riprova più tardi.", 502
         stream_metrics["first_output_seconds"] = time.monotonic() - stream_started_at
         stream_metrics["output_bytes"] = len(first_chunk)
     except MediaTooLargeError as error:
@@ -1145,7 +1144,7 @@ def instagram_stream_download():
     except OSError:
         app.logger.exception("Impossibile avviare lo stream FFmpeg per Instagram")
         cleanup()
-        return "Impossibile avviare la conversione video. Riprova più tardi.", 503
+        return "Impossibile avviare l'unione delle tracce video. Riprova più tardi.", 503
     except subprocess.TimeoutExpired:
         app.logger.error("Timeout durante l'avvio dello stream FFmpeg per Instagram")
         cleanup()
@@ -1233,7 +1232,7 @@ def instagram_stream_download():
 
     response = Response(
         generate(),
-        mimetype="video/mp4",
+        mimetype="video/x-matroska",
         headers={
             "Content-Disposition": f'attachment; filename="{filename}"',
             "Cache-Control": "no-store",

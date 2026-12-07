@@ -293,7 +293,7 @@ def test_extract_youtube_ok_has_video_and_no_thumbnail(client, fake_ydl):
 
 
 @pytest.mark.parametrize(
-    "video_codec,audio_codec,extension,protocol,video_host,streams_directly,streams_transcode",
+    "video_codec,audio_codec,extension,protocol,video_host,streams_directly,streams_remux",
     [
         ("avc1.64001f", "mp4a.40.2", "mp4", "https", "scontent.cdninstagram.com", True, False),
         ("vp09.00.31.08", "opus", "mp4", "https", "scontent.cdninstagram.com", False, True),
@@ -312,7 +312,7 @@ def test_extract_instagram_streams_only_compatible_video_directly(
     protocol,
     video_host,
     streams_directly,
-    streams_transcode,
+    streams_remux,
 ):
     class PageResponse:
         text = "<html><title>Instagram video</title></html>"
@@ -345,19 +345,20 @@ def test_extract_instagram_streams_only_compatible_video_directly(
     data = response.get_json()
     assert data["videos"] == [video_url]
     assert data["direct_video"] is streams_directly
-    assert data["stream_transcode"] is streams_transcode
+    assert data["stream_remux"] is streams_remux
+    assert data["stream_container"] == ("mkv" if streams_remux else None)
     assert data["download_source"] == IG
 
 
 @pytest.mark.parametrize(
-    "audio_host,streams_transcode",
+    "audio_host,streams_remux",
     [
         ("scontent.cdninstagram.com", True),
         ("untrusted.example", False),
     ],
 )
-def test_extract_instagram_transcode_includes_only_allowed_audio(
-    client, fake_ydl, monkeypatch, audio_host, streams_transcode
+def test_extract_instagram_remux_includes_only_allowed_audio(
+    client, fake_ydl, monkeypatch, audio_host, streams_remux
 ):
     class PageResponse:
         text = "<html><title>Instagram video</title></html>"
@@ -399,8 +400,9 @@ def test_extract_instagram_transcode_includes_only_allowed_audio(
 
     assert response.status_code == 200
     data = response.get_json()
-    assert data["stream_transcode"] is streams_transcode
-    assert data.get("audio_url") == (audio_url if streams_transcode else None)
+    assert data["stream_remux"] is streams_remux
+    assert data["stream_container"] == ("mkv" if streams_remux else None)
+    assert data.get("audio_url") == (audio_url if streams_remux else None)
 
 
 def test_instagram_stream_rejects_urls_outside_cdn(client, monkeypatch):
@@ -414,7 +416,7 @@ def test_instagram_stream_rejects_urls_outside_cdn(client, monkeypatch):
     assert response.status_code == 400
 
 
-def test_instagram_stream_transcodes_and_streams_output(client, monkeypatch, caplog):
+def test_instagram_stream_remuxes_without_reencoding(client, monkeypatch, caplog):
     class StreamingResponse:
         status_code = 200
         headers = {}
@@ -445,7 +447,7 @@ def test_instagram_stream_transcodes_and_streams_output(client, monkeypatch, cap
     class FakeProcess:
         def __init__(self):
             self.stdin = WritablePipe()
-            self.stdout = io.BytesIO(b"fragmented-mp4")
+            self.stdout = io.BytesIO(b"matroska-stream")
             self.stderr = io.BytesIO()
             self.returncode = None
 
@@ -492,13 +494,15 @@ def test_instagram_stream_transcodes_and_streams_output(client, monkeypatch, cap
     )
 
     assert response.status_code == 200
-    assert response.mimetype == "video/mp4"
-    assert "social-video-1.mp4" in response.headers["Content-Disposition"]
-    assert b"".join(response.response) == b"fragmented-mp4"
+    assert response.mimetype == "video/x-matroska"
+    assert "social-video-1.mkv" in response.headers["Content-Disposition"]
+    assert b"".join(response.response) == b"matroska-stream"
     response.close()
     assert bytes(process.stdin.data) == b"video"
-    assert "libx264" in command
-    assert "+frag_keyframe+empty_moov+default_base_moof" in command
+    assert command[command.index("-c:v") + 1] == "copy"
+    assert command[command.index("-c:a") + 1] == "copy"
+    assert command[command.index("-f") + 1] == "matroska"
+    assert "libx264" not in command
     assert responses["audio.m4a"].closed
     assert responses["video.mp4"].closed
     assert "Instagram stream audio metrics: bytes=5" in caplog.text
@@ -564,7 +568,9 @@ def test_frontend_has_no_turboscribe_redirect(client):
     assert "data-social-download" in html
     assert "data.direct_video===true" in html
     assert "/api/instagram-stream-download" in html
-    assert "data.stream_transcode===true" in html
+    assert "data.stream_remux===true" in html
+    assert "data-stream-remux" in html
+    assert "social-${kind}-${i+1}.${extension}" in html
     assert "/api/download-jobs" in html
 
 

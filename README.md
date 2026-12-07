@@ -26,11 +26,13 @@ Poi apri http://localhost:5000 nel browser.
    Per YouTube il server usa direttamente `yt-dlp` e FFmpeg (nessun servizio esterno,
    nessun account Google richiesto all'utente). Prima del download l'utente deve spuntare
    la conferma di avere il diritto di scaricare il video.
-3. I video Instagram progressivi MP4 con tracce H.264/AAC vengono inoltrati in streaming
-   al browser tramite il proxy del server. I formati video/audio separati o non compatibili
-   vengono convertiti progressivamente in H.264/AAC mentre il browser riceve il file;
-   se lo streaming non è supportato, si usa un job isolato. TikTok e YouTube usano job in
-   background; il browser controlla lo stato e scarica il file appena è pronto.
+3. I video Instagram progressivi MP4 con tracce H.264/AAC vengono inoltrati direttamente
+   al browser tramite il proxy del server. Per gli altri MP4 HTTPS supportati, FFmpeg unisce
+   le tracce in streaming in un file MKV copiando i codec originali, senza ricodificare il
+   video. Questo mantiene la qualità sorgente e riduce l'attesa, ma la riproduzione MKV
+   dipende dal lettore usato. Se il formato non supporta lo streaming, si usa un job isolato.
+   TikTok e YouTube usano job in background; il browser controlla lo stato e scarica il file
+   appena è pronto.
    I job si interrompono dopo 15 minuti:
    in questo modo un job bloccato può terminare con un errore chiaro senza occupare
    indefinitamente lo slot di download.
@@ -61,8 +63,10 @@ sincrono; per YouTube richiede `rights_confirmed=1`.
 - **FFmpeg**: Render lo include nel runtime Python nativo. Per l'avvio locale, installa
   FFmpeg e rendilo disponibile nel `PATH` se il formato selezionato richiede l'unione
   di tracce audio e video.
-- **Instagram**: i video con codec non compatibili con i player più comuni vengono
-  ricodificati in H.264/AAC MP4 tramite FFmpeg.
+- **Instagram**: gli MP4 HTTPS gestiti in streaming che richiedono l'unione delle tracce
+  vengono consegnati in MKV senza ricodifica, per evitare l'attesa della conversione; alcuni
+  lettori potrebbero richiedere un'app compatibile con Matroska. I formati non gestibili in
+  streaming usano ancora il job di preparazione.
   Per diagnosticare la durata, i log riportano byte e tempi delle fasi audio/video,
   della lettura della sorgente, dell'invio a FFmpeg, dell'attesa dell'output FFmpeg,
   dell'invio al browser e del primo output. I log HTTP includono solo il percorso,
