@@ -2,10 +2,8 @@ Flask==3.0.3
 requests==2.32.3
 beautifulsoup4==4.12.3
 gunicorn==23.0.0
-# default: yt-dlp-ejs (script per le challenge JS di YouTube) e dipendenze consigliate.
-# curl-cffi: impersonazione del browser, con versioni compatibili scelte da yt-dlp.
-# deno (extra "deno") NON è incluso: sull'istanza Render rendeva l'analisi YouTube lentissima
-# (~60 s) e ha fatto riavviare il servizio. Valutarlo solo con un piano con più RAM/CPU.
+# default: dipendenze consigliate da yt-dlp. curl-cffi: impersonazione del browser,
+# con versioni compatibili scelte da yt-dlp. YouTube non è supportato dall'app.
 # La versione minima forza l'aggiornamento anche se Render ha in cache una yt-dlp vecchia.
 yt-dlp[default,curl-cffi]>=2026.12.6,<2027
 imageio-ffmpeg>=0.5.1,<1

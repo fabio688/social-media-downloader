@@ -292,23 +292,22 @@ def extract_social_media(post_url: str) -> dict:
         "stream_container": None,
     }
 
-    if get_platform(post_url) != "YouTube":
-        response = requests.get(post_url, headers=HEADERS, timeout=15, allow_redirects=True)
-        response.raise_for_status()
-        soup = BeautifulSoup(response.text, "html.parser")
+    response = requests.get(post_url, headers=HEADERS, timeout=15, allow_redirects=True)
+    response.raise_for_status()
+    soup = BeautifulSoup(response.text, "html.parser")
 
-        title_tag = soup.find("meta", property="og:title")
-        if title_tag and title_tag.get("content"):
-            result["title"] = title_tag["content"]
-        for tag in soup.find_all("meta", property="og:image"):
+    title_tag = soup.find("meta", property="og:title")
+    if title_tag and title_tag.get("content"):
+        result["title"] = title_tag["content"]
+    for tag in soup.find_all("meta", property="og:image"):
+        content = tag.get("content")
+        if content:
+            result["images"].append(clean_url(content))
+    for prop in ("og:video", "og:video:secure_url", "og:video:url"):
+        for tag in soup.find_all("meta", property=prop):
             content = tag.get("content")
             if content:
-                result["images"].append(clean_url(content))
-        for prop in ("og:video", "og:video:secure_url", "og:video:url"):
-            for tag in soup.find_all("meta", property=prop):
-                content = tag.get("content")
-                if content:
-                    result["videos"].append(clean_url(content))
+                result["videos"].append(clean_url(content))
 
     if result["videos"]:
         return result
@@ -326,8 +325,7 @@ def extract_social_media(post_url: str) -> dict:
             "best[ext=mp4][vcodec^=avc1][acodec^=mp4a]/"
             "best[vcodec^=avc1][acodec^=mp4a]/best[ext=mp4]/bestvideo*/best"
         ),
-        # Per YouTube serve l'errore vero (es. blocco "not a bot") per log e messaggio.
-        "ignore_no_formats_error": get_platform(post_url) != "YouTube",
+        "ignore_no_formats_error": True,
     }
     try:
         import curl_cffi  # noqa: F401
@@ -335,17 +333,12 @@ def extract_social_media(post_url: str) -> dict:
         options["impersonate"] = ImpersonateTarget("chrome", "123", "macos", "14")
     except ImportError:
         pass
-    probe_dir = tempfile.mkdtemp(prefix="social-probe-")
-    apply_youtube_options(options, post_url, probe_dir)
-    try:
-        with YoutubeDL(options) as downloader:
-            info = downloader.extract_info(post_url, download=False)
-    finally:
-        shutil.rmtree(probe_dir, ignore_errors=True)
+    with YoutubeDL(options) as downloader:
+        info = downloader.extract_info(post_url, download=False)
 
     result["title"] = result["title"] or info.get("title")
     thumbnail = info.get("thumbnail")
-    if thumbnail and thumbnail not in result["images"] and get_platform(post_url) != "YouTube":
+    if thumbnail and thumbnail not in result["images"]:
         result["images"].append(thumbnail)
 
     formats = info.get("formats") or []
@@ -382,54 +375,10 @@ def extract_social_media(post_url: str) -> dict:
     return result
 
 
-def apply_youtube_options(options: dict, url: str, temp_dir: str):
-    """Proxy (YOUTUBE_PROXY), cookie (YOUTUBE_COOKIES) e client di riserva per aggirare il blocco IP."""
-    if get_platform(url) != "YouTube":
-        return
-    proxy = os.environ.get("YOUTUBE_PROXY", "").strip()
-    if proxy:
-        options["proxy"] = proxy
-    cookies_path = write_youtube_cookies(temp_dir)
-    if cookies_path:
-        options["cookiefile"] = cookies_path
-    options["extractor_args"] = {"youtube": {"player_client": ["tv", "web_safari", "mweb", "default"]}}
-    # Runtime JS (deno) disattivato salvo YOUTUBE_JS_RUNTIME=deno: sull'istanza Render
-    # rendeva l'analisi lentissima e ha esaurito le risorse del servizio.
-    runtime = os.environ.get("YOUTUBE_JS_RUNTIME", "").strip().lower()
-    options["js_runtimes"] = {runtime: {}} if runtime else {}
-
-
-YOUTUBE_MAX_FILESIZE = 500 * 1024 * 1024
-YOUTUBE_MAX_DURATION = 60 * 60
-
-
-def youtube_match_filter(info, *, incomplete=False):
-    """Esclude dirette e video troppo lunghi (disco/RAM limitati su Render)."""
-    if info.get("is_live"):
-        raise DownloadError("video is live")
-    if (info.get("duration") or 0) > YOUTUBE_MAX_DURATION:
-        raise DownloadError("video is too long")
-    return None
-
-
-YOUTUBE_BLOCK_MESSAGE = (
-    "YouTube ha bloccato la richiesta dal server (succede spesso con i server cloud) "
-    "o il video non è pubblico. Riprova più tardi: non tutti i video YouTube sono scaricabili."
+YOUTUBE_UNSUPPORTED_MESSAGE = (
+    "YouTube non è supportato: blocca i download dai server cloud. "
+    "Puoi scaricare da Instagram, TikTok e LinkedIn."
 )
-
-
-def youtube_error_message(error: Exception) -> str:
-    """Traduce i fallimenti di yt-dlp su YouTube in un messaggio chiaro, senza promettere nulla."""
-    text = str(error).lower()
-    if "confirm your age" in text or "age-restricted" in text or "inappropriate for some" in text:
-        return "Questo video richiede l'accesso per verificare l'età: non è scaricabile."
-    if "private video" in text or "members-only" in text or "members only" in text:
-        return "Il video è privato o riservato ai membri: si possono scaricare solo video pubblici."
-    if "is live" in text or "live event" in text or "livestream" in text:
-        return "Le dirette YouTube non sono scaricabili."
-    if "larger than max-filesize" in text or "max-filesize" in text or "too long" in text:
-        return "Il video è troppo grande o troppo lungo per essere scaricato da questo servizio."
-    return YOUTUBE_BLOCK_MESSAGE
 
 
 def find_ffmpeg():
@@ -484,22 +433,6 @@ def convert_instagram_video_to_h264(media_path: str, temp_dir: str, ffmpeg_path:
     return converted_path
 
 
-def write_youtube_cookies(temp_dir: str):
-    """Cookie opzionali (formato Netscape) dalla variabile d'ambiente YOUTUBE_COOKIES:
-    servono quando YouTube blocca gli IP dei datacenter con 'Sign in to confirm you're not a bot'."""
-    cookies = os.environ.get("YOUTUBE_COOKIES", "").strip()
-    secret_file = "/etc/secrets/youtube_cookies.txt"  # Secret File di Render
-    if not cookies and os.path.isfile(secret_file):
-        with open(secret_file) as handle:
-            cookies = handle.read().strip()
-    if not cookies:
-        return None
-    path = os.path.join(temp_dir, "cookies.txt")
-    with open(path, "w") as handle:
-        handle.write(cookies + "\n")
-    return path
-
-
 def _prepare_social_media_download(post_url: str, temp_dir: str | None = None):
     temp_dir = temp_dir or tempfile.mkdtemp(prefix="social-download-")
     output_template = os.path.join(temp_dir, "media.%(ext)s")
@@ -524,10 +457,6 @@ def _prepare_social_media_download(post_url: str, temp_dir: str | None = None):
     ffmpeg_path = find_ffmpeg()
     if ffmpeg_path:
         options["ffmpeg_location"] = ffmpeg_path
-    apply_youtube_options(options, post_url, temp_dir)
-    if get_platform(post_url) == "YouTube":
-        options["max_filesize"] = YOUTUBE_MAX_FILESIZE
-        options["match_filter"] = youtube_match_filter
 
     try:
         import curl_cffi  # noqa: F401
@@ -709,8 +638,6 @@ def _run_download_job(job_id: str, source_url: str, platform: str):
         app.logger.error("Download fallito per %s: %s", source_url, error)
         if isinstance(error, DownloadTimeoutError):
             message = str(error)
-        elif platform == "YouTube":
-            message = youtube_error_message(error)
         else:
             message = "Il video non è disponibile pubblicamente o la piattaforma ha bloccato la richiesta."
         with _download_jobs_lock:
@@ -753,9 +680,11 @@ def api_extract():
     url = data.get("url", "").strip()
 
     platform = get_platform(url)
+    if platform == "YouTube":
+        return jsonify({"error": YOUTUBE_UNSUPPORTED_MESSAGE}), 400
     if not platform:
         return jsonify({
-            "error": "Inserisci un link pubblico di LinkedIn, Instagram, TikTok o YouTube."
+            "error": "Inserisci un link pubblico di Instagram, TikTok o LinkedIn."
         }), 400
 
     try:
@@ -766,8 +695,6 @@ def api_extract():
         return jsonify({"error": "La piattaforma non ha risposto. Riprova tra poco."}), 502
     except DownloadError as error:
         app.logger.error("Analisi fallita per %s: %s", url, error)
-        if platform == "YouTube":
-            return jsonify({"error": youtube_error_message(error)}), 502
         return jsonify({
             "error": (
                 "Questo contenuto non è accessibile pubblicamente senza login "
@@ -776,13 +703,7 @@ def api_extract():
         }), 502
     except Exception:
         app.logger.exception("Errore inatteso nell'analisi di %s", url)
-        if platform == "YouTube":
-            return jsonify({"error": YOUTUBE_BLOCK_MESSAGE}), 502
         return jsonify({"error": "Errore inatteso durante l'analisi. Riprova più tardi."}), 500
-
-    if platform == "YouTube" and not media["videos"]:
-        app.logger.error("Analisi YouTube senza formati video per %s", url)
-        return jsonify({"error": YOUTUBE_BLOCK_MESSAGE}), 502
 
     if not media["images"] and not media["videos"]:
         return jsonify({
@@ -807,10 +728,10 @@ def start_download_job():
     source_url = source_url.strip()
 
     platform = get_platform(source_url)
-    if platform not in {"Instagram", "TikTok", "YouTube"}:
-        return jsonify({"error": "URL Instagram, TikTok o YouTube non valida."}), 400
-    if platform == "YouTube" and data.get("rights_confirmed") != "1":
-        return jsonify({"error": "Conferma di avere il diritto di scaricare questo video."}), 400
+    if platform == "YouTube":
+        return jsonify({"error": YOUTUBE_UNSUPPORTED_MESSAGE}), 400
+    if platform not in {"Instagram", "TikTok"}:
+        return jsonify({"error": "URL Instagram o TikTok non valida."}), 400
 
     requested_filename = str(
         data.get("filename") or f"social-{platform.lower()}-{int(time.time())}.mp4"
@@ -914,17 +835,15 @@ def download_job_file(job_id):
 def social_download():
     source_url = request.args.get("url", "").strip()
     platform = get_platform(source_url)
-    if platform not in {"Instagram", "TikTok", "YouTube"}:
-        return "URL Instagram, TikTok o YouTube non valida.", 400
-    if platform == "YouTube" and request.args.get("rights_confirmed") != "1":
-        return "Conferma di avere il diritto di scaricare questo video.", 400
+    if platform == "YouTube":
+        return YOUTUBE_UNSUPPORTED_MESSAGE, 400
+    if platform not in {"Instagram", "TikTok"}:
+        return "URL Instagram o TikTok non valida.", 400
 
     try:
         return download_social_media(source_url, f"social-{platform.lower()}-{int(time.time())}.mp4")
     except DownloadError as error:
         app.logger.error("Download fallito per %s: %s", source_url, error)
-        if platform == "YouTube":
-            return youtube_error_message(error), 502
         return "Il video non è disponibile pubblicamente o la piattaforma ha bloccato la richiesta.", 502
     except Exception:
         app.logger.exception("Errore inatteso nel download di %s", source_url)

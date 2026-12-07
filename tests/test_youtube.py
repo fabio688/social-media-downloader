@@ -24,8 +24,8 @@ def client():
 
 
 class FakeYDL:
-    info = {"title": "T", "thumbnail": "https://i.ytimg.com/x.jpg",
-            "formats": [{"url": "https://rr.googlevideo.com/v", "vcodec": "avc1", "height": 720}]}
+    info = {"title": "T", "thumbnail": "https://scontent.cdninstagram.com/x.jpg",
+            "formats": [{"url": "https://scontent.cdninstagram.com/v.mp4", "vcodec": "avc1", "height": 720}]}
     error = None
 
     def __init__(self, options):
@@ -68,13 +68,29 @@ def test_youtube_platform_detection():
     assert app_module.get_platform("https://evilyoutube.com/x") is None
 
 
-def test_download_requires_rights_confirmation(client):
-    assert client.get("/api/social-download", query_string={"url": YT}).status_code == 400
-    response = client.get("/api/social-download", query_string={"url": YT, "rights_confirmed": "0"})
-    assert response.status_code == 400
+class PageResponse:
+    text = "<html><title>Instagram video</title></html>"
+
+    def raise_for_status(self):
+        pass
 
 
-def test_download_with_rights_returns_file_and_cleans_up(client, monkeypatch, tmp_path):
+@pytest.mark.parametrize("youtube_url", [YT, "https://youtu.be/abc123"])
+def test_youtube_is_rejected_everywhere(client, fake_ydl, monkeypatch, youtube_url):
+    monkeypatch.setattr(app_module, "prepare_social_media_download",
+                        lambda source_url: pytest.fail("YouTube download must not start"))
+    extract = client.post("/api/extract", json={"url": youtube_url})
+    assert extract.status_code == 400
+    assert extract.get_json()["error"] == app_module.YOUTUBE_UNSUPPORTED_MESSAGE
+    job = client.post("/api/download-jobs", json={"url": youtube_url, "rights_confirmed": "1"})
+    assert job.status_code == 400
+    assert job.get_json()["error"] == app_module.YOUTUBE_UNSUPPORTED_MESSAGE
+    direct = client.get("/api/social-download", query_string={"url": youtube_url, "rights_confirmed": "1"})
+    assert direct.status_code == 400
+    assert direct.get_data(as_text=True) == app_module.YOUTUBE_UNSUPPORTED_MESSAGE
+
+
+def test_download_returns_file_and_cleans_up(client, monkeypatch, tmp_path):
     download_dir = tmp_path / "download"
     download_dir.mkdir()
     media_path = download_dir / "media.mp4"
@@ -84,7 +100,7 @@ def test_download_with_rights_returns_file_and_cleans_up(client, monkeypatch, tm
         "prepare_social_media_download",
         lambda source_url: (str(download_dir), str(media_path)),
     )
-    response = client.get("/api/social-download", query_string={"url": YT, "rights_confirmed": "1"})
+    response = client.get("/api/social-download", query_string={"url": IG})
     assert response.status_code == 200
     assert response.data == b"video"
     assert "attachment" in response.headers["Content-Disposition"]
@@ -108,7 +124,7 @@ def test_async_download_job_polls_and_returns_file(client, monkeypatch, tmp_path
     monkeypatch.setattr(app_module, "prepare_social_media_download", prepare_download)
     response = client.post(
         "/api/download-jobs",
-        json={"url": YT, "rights_confirmed": "1", "filename": "../../youtube video.mp4"},
+        json={"url": IG, "filename": "../../instagram video.mp4"},
     )
 
     assert response.status_code == 202
@@ -134,14 +150,8 @@ def test_async_download_job_polls_and_returns_file(client, monkeypatch, tmp_path
     file_response = client.get(f"/api/download-jobs/{job_id}/file")
     assert file_response.status_code == 200
     assert file_response.data == b"async video"
-    assert "youtube_video.mp4" in file_response.headers["Content-Disposition"]
+    assert "instagram_video.mp4" in file_response.headers["Content-Disposition"]
     assert not download_dir.exists()
-
-
-def test_async_youtube_download_requires_rights_confirmation(client):
-    response = client.post("/api/download-jobs", json={"url": YT})
-    assert response.status_code == 400
-    assert "diritto" in response.get_json()["error"]
 
 
 def test_async_download_timeout_fails_job_and_releases_slot(client, monkeypatch):
@@ -163,20 +173,17 @@ def test_async_download_timeout_fails_job_and_releases_slot(client, monkeypatch)
             app_module.cleanup_download_job(job_id)
 
 
-def test_async_download_job_reports_youtube_failure(client, monkeypatch):
+def test_async_download_job_reports_failure(client, monkeypatch):
     def fail_download(source_url):
-        raise DownloadError("Sign in to confirm you're not a bot")
+        raise DownloadError("login required")
 
     monkeypatch.setattr(app_module, "prepare_social_media_download", fail_download)
-    response = client.post(
-        "/api/download-jobs",
-        json={"url": YT, "rights_confirmed": "1"},
-    )
+    response = client.post("/api/download-jobs", json={"url": IG})
 
     assert response.status_code == 202
     job_id = response.get_json()["job_id"]
     job = wait_for_job_status(client, job_id, "failed")
-    assert job["error"] == app_module.YOUTUBE_BLOCK_MESSAGE
+    assert "non è disponibile pubblicamente" in job["error"]
     app_module.cleanup_download_job(job_id)
 
 
@@ -211,12 +218,12 @@ def test_instagram_codec_compatibility(codec, needs_conversion):
 
 def test_download_block_returns_clear_error(client, monkeypatch):
     def fail_download(source_url):
-        raise DownloadError("Sign in to confirm you're not a bot")
+        raise DownloadError("login required")
 
     monkeypatch.setattr(app_module, "prepare_social_media_download", fail_download)
-    response = client.get("/api/social-download", query_string={"url": YT, "rights_confirmed": "1"})
+    response = client.get("/api/social-download", query_string={"url": IG})
     assert response.status_code == 502
-    assert response.get_data(as_text=True) == app_module.YOUTUBE_BLOCK_MESSAGE
+    assert "non è disponibile pubblicamente" in response.get_data(as_text=True)
 
 
 def test_prepare_download_uses_worker_result(monkeypatch, tmp_path):
@@ -291,14 +298,6 @@ def test_terminate_download_worker_kills_process_group():
     app_module._terminate_download_worker(worker)
 
     assert worker.poll() is not None
-
-
-def test_extract_youtube_ok_has_video_and_no_thumbnail(client, fake_ydl):
-    response = client.post("/api/extract", json={"url": YT})
-    assert response.status_code == 200
-    data = response.get_json()
-    assert data["videos"] and data["images"] == []
-    assert data["download_source"] == YT
 
 
 @pytest.mark.parametrize(
@@ -653,17 +652,11 @@ def test_proxy_download_streams_upstream_and_closes_response(client, monkeypatch
     assert upstream.closed
 
 
-def test_extract_youtube_block_returns_clear_error(client, fake_ydl):
-    fake_ydl.error = DownloadError("HTTP Error 429")
-    response = client.post("/api/extract", json={"url": YT})
-    assert response.status_code == 502
-    assert response.get_json()["error"] == app_module.YOUTUBE_BLOCK_MESSAGE
-
-
 def test_frontend_has_no_turboscribe_redirect(client):
     html = client.get("/").get_data(as_text=True)
     assert "turboscribe" not in html.lower()
-    assert "rightsConfirm" in html
+    assert "rightsConfirm" not in html
+    assert 'data-platform="youtube"' not in html
     assert "data-social-download" in html
     assert "data.direct_video===true" in html
     assert "/api/instagram-stream-download" in html
@@ -673,27 +666,7 @@ def test_frontend_has_no_turboscribe_redirect(client):
     assert "/api/download-jobs" in html
 
 
-@pytest.mark.parametrize("message,expected", [
-    ("Sign in to confirm your age", "età"),
-    ("Private video. Sign in if you've been granted access", "privato"),
-    ("video is live", "dirette"),
-    ("video is too long", "troppo"),
-    ("Sign in to confirm you're not a bot", app_module.YOUTUBE_BLOCK_MESSAGE),
-])
-def test_error_messages_are_distinct(message, expected):
-    assert expected in app_module.youtube_error_message(DownloadError(message))
-
-
-def test_match_filter_rejects_live_and_long():
-    with pytest.raises(DownloadError):
-        app_module.youtube_match_filter({"is_live": True})
-    with pytest.raises(DownloadError):
-        app_module.youtube_match_filter({"duration": 99999})
-    assert app_module.youtube_match_filter({"duration": 60}) is None
-
-
-def test_temp_dir_removed_with_cookies(client, fake_ydl, monkeypatch, tmp_path):
-    monkeypatch.setenv("YOUTUBE_COOKIES", "# Netscape\n.youtube.com\tTRUE\t/\tTRUE\t0\tA\tB")
+def test_temp_dir_removed_after_download(client, fake_ydl, monkeypatch, tmp_path):
     dirs = []
     real = app_module.tempfile.mkdtemp
     monkeypatch.setattr(app_module.tempfile, "mkdtemp", lambda **kw: dirs.append(real(dir=tmp_path, **kw)) or dirs[-1])
@@ -702,7 +675,7 @@ def test_temp_dir_removed_with_cookies(client, fake_ydl, monkeypatch, tmp_path):
         "prepare_social_media_download",
         app_module._prepare_social_media_download,
     )
-    assert client.get("/api/social-download", query_string={"url": YT, "rights_confirmed": "1"}).status_code == 200
+    assert client.get("/api/social-download", query_string={"url": IG}).status_code == 200
     assert dirs and not any(os.path.exists(d) for d in dirs)
 
 
@@ -713,7 +686,7 @@ def test_unexpected_error_returns_text_500(client, fake_ydl, monkeypatch):
         "prepare_social_media_download",
         app_module._prepare_social_media_download,
     )
-    response = client.get("/api/social-download", query_string={"url": YT, "rights_confirmed": "1"})
+    response = client.get("/api/social-download", query_string={"url": IG})
     assert response.status_code == 500
     assert "<html" not in response.get_data(as_text=True).lower()
 
@@ -726,8 +699,17 @@ def test_deploy_config_has_threads_and_timeout():
     assert "turboscribe" not in open(os.path.join(root, "README.md")).read().lower()
 
 
-def test_extract_unexpected_error_is_json(client, fake_ydl):
+def test_extract_unexpected_error_is_json(client, fake_ydl, monkeypatch):
+    monkeypatch.setattr(app_module.requests, "get", lambda *args, **kwargs: PageResponse())
     fake_ydl.error = RuntimeError("boom")
-    response = client.post("/api/extract", json={"url": YT})
+    response = client.post("/api/extract", json={"url": IG})
+    assert response.status_code == 500
+    assert "error" in response.get_json()
+
+
+def test_extract_block_returns_clear_error(client, fake_ydl, monkeypatch):
+    monkeypatch.setattr(app_module.requests, "get", lambda *args, **kwargs: PageResponse())
+    fake_ydl.error = DownloadError("HTTP Error 429")
+    response = client.post("/api/extract", json={"url": IG})
     assert response.status_code == 502
-    assert response.get_json()["error"] == app_module.YOUTUBE_BLOCK_MESSAGE
+    assert "login" in response.get_json()["error"]

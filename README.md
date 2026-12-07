@@ -1,7 +1,7 @@
 # Social Media Downloader
 
 Webapp Flask per estrarre immagini e video da contenuti pubblici di LinkedIn,
-Instagram, TikTok e YouTube, incollando il link del contenuto.
+Instagram e TikTok, incollando il link del contenuto. YouTube non è supportato (vedi sotto).
 
 ## Avvio rapido
 
@@ -17,15 +17,12 @@ Poi apri http://localhost:5000 nel browser.
 
 ## Come funziona
 
-1. Incolli un link pubblico di LinkedIn, Instagram, TikTok o YouTube per cercare i media.
+1. Incolli un link pubblico di LinkedIn, Instagram o TikTok per cercare i media.
 2. Per LinkedIn, Instagram e TikTok, il server cerca prima i media nella pagina:
    - i tag `<meta property="og:image">` per le immagini (di solito presenti anche
      senza login, perché servono alle anteprime social);
    - i tag `<meta property="og:video">` e le sorgenti video LinkedIn;
    - `yt-dlp` per ricavare le sorgenti video pubbliche da Instagram e TikTok.
-   Per YouTube il server usa direttamente `yt-dlp` e FFmpeg (nessun servizio esterno,
-   nessun account Google richiesto all'utente). Prima del download l'utente deve spuntare
-   la conferma di avere il diritto di scaricare il video.
 3. Per Instagram si preferisce l'MP4 progressivo (video e audio già nello stesso file),
    inoltrato direttamente al browser tramite il proxy del server: il download parte subito
    e l'audio non va perso. Gli MP4 progressivi H.264/AAC con codec noti seguono lo stesso
@@ -34,7 +31,7 @@ Poi apri http://localhost:5000 nel browser.
    video. Questo mantiene la qualità sorgente e riduce l'attesa; il contenitore MP4 non
    converte però i codec, quindi la riproduzione dipende dal supporto del lettore ai codec
    originali (per esempio VP9). Se il formato non supporta lo streaming, si usa un job isolato.
-   TikTok e YouTube usano job in background; il browser controlla lo stato e scarica il file
+   TikTok usa job in background; il browser controlla lo stato e scarica il file
    appena è pronto.
    I job si interrompono dopo 15 minuti:
    in questo modo un job bloccato può terminare con un errore chiaro senza occupare
@@ -47,18 +44,15 @@ partono appena si libera lo slot, oltre si risponde 429. Un riavvio del servizio
 l'app deve restare su un solo processo Gunicorn perché i processi non condividono lo stato
 dei job. L'endpoint
 `/api/social-download` resta disponibile per compatibilità, ma esegue il download in modo
-sincrono; per YouTube richiede `rights_confirmed=1`.
+sincrono.
 
 ## Limiti da conoscere (importanti)
 
-- **YouTube**: vengono scaricati solo i video pubblici a cui il server riesce ad accedere.
-  YouTube blocca spesso gli IP dei datacenter (come quelli di Render): in quel caso l'app
-  mostra un errore chiaro. Non c'è alcuna garanzia che ogni video sia scaricabile. La
-  route sincrona legacy e l'analisi possono richiedere più tempo, per questo Gunicorn
-  gira con `--timeout 300`; la UI usa il flusso asincrono per i download video.
-  Per ridurre i blocchi configura `YOUTUBE_PROXY` (proxy residenziale) o `YOUTUBE_COOKIES` /
-  il Secret File `youtube_cookies.txt`. Il runtime JavaScript `deno` (extra `yt-dlp[deno]`)
-  migliora l'estrazione ma sull'istanza Render attuale è troppo pesante, quindi non è installato.
+- **YouTube non è supportato**: YouTube blocca gli IP dei datacenter (come quelli di Render)
+  dopo poche richieste ("Sign in to confirm you're not a bot"), sia con `yt-dlp` sia con
+  `pytubefix`; lo stesso succede da un server a Francoforte. I link YouTube ricevono quindi
+  un errore 400 con un messaggio chiaro. Per riattivarlo servirebbero un proxy residenziale
+  o i cookie di un account YouTube.
 - **Instagram e musica con licenza**: dai server negli USA (come l'istanza Render in Oregon)
   Instagram fornisce senza audio le reel con musica protetta; lo stesso contenuto dall'Italia
   ha l'audio. Le reel con audio originale funzionano. Per le altre serve un server/proxy europeo.
