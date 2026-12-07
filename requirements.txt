@@ -9,4 +9,3 @@ gunicorn==23.0.0
 # La versione minima forza l'aggiornamento anche se Render ha in cache una yt-dlp vecchia.
 yt-dlp[default,curl-cffi]>=2026.12.6,<2027
 imageio-ffmpeg>=0.5.1,<1
-pytubefix==11.4.0  # TEMP diagnostica

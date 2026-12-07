@@ -1328,57 +1328,6 @@ def proxy_download():
     )
 
 
-# --- DIAGNOSTICA TEMPORANEA (da rimuovere): confronto pytubefix / yt-dlp dagli IP di Render ---
-@app.route("/api/_diag/yt-probe/05a403df48e590a188411e8a")
-def _diag_yt_probe():
-    url = request.args.get("url", "")
-    if get_platform(url) != "YouTube":
-        return jsonify({"error": "url YouTube richiesto"}), 400
-    results = []
-    try:
-        from pytubefix import YouTube as PtYouTube
-    except Exception as exc:  # pragma: no cover
-        PtYouTube = None
-        results.append({"lib": "pytubefix", "err": repr(exc)})
-    for client in (["ANDROID_VR", "WEB", "IOS"] if PtYouTube else []):
-        started = time.time()
-        row = {"lib": "pytubefix", "client": client}
-        try:
-            yt = PtYouTube(url, client=client)
-            streams = yt.streams
-            vids = [s for s in streams.filter(adaptive=True, only_video=True, file_extension="mp4")
-                    if s.resolution and int(s.resolution[:-1]) <= 720]
-            vids.sort(key=lambda s: int(s.resolution[:-1]), reverse=True)
-            prog = streams.filter(progressive=True, file_extension="mp4").order_by("resolution").desc().first()
-            row.update(ok=True, streams=len(streams), best=vids[0].resolution if vids else None,
-                       progressive=prog.resolution if prog else None)
-            target = vids[0] if vids else prog
-            if target:
-                got = requests.get(target.url, headers={"Range": "bytes=0-1048575"}, timeout=20)
-                row.update(fetch=got.status_code, bytes=len(got.content))
-        except Exception as exc:
-            row.update(ok=False, err=f"{type(exc).__name__}: {str(exc)[:200]}")
-        row["seconds"] = round(time.time() - started, 1)
-        results.append(row)
-    for clients in (["tv", "web_safari", "mweb", "default"], ["android_vr"]):
-        started = time.time()
-        row = {"lib": "yt-dlp", "client": ",".join(clients)}
-        try:
-            with YoutubeDL({"quiet": True, "no_warnings": True, "skip_download": True, "js_runtimes": {},
-                            "extractor_args": {"youtube": {"player_client": clients}},
-                            "format": "bestvideo[height<=720][ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best"}) as ydl:
-                info = ydl.extract_info(url, download=False)
-            fmts = info.get("requested_formats") or [info]
-            row.update(ok=True, formats=[f"{f.get('format_id')}/{f.get('height') or f.get('abr')}" for f in fmts])
-            got = requests.get(fmts[0]["url"], headers={"Range": "bytes=0-1048575", **(fmts[0].get("http_headers") or {})}, timeout=20)
-            row.update(fetch=got.status_code, bytes=len(got.content))
-        except Exception as exc:
-            row.update(ok=False, err=f"{type(exc).__name__}: {str(exc)[:200]}")
-        row["seconds"] = round(time.time() - started, 1)
-        results.append(row)
-    return jsonify(results)
-
-
 if __name__ == "__main__":
     if len(sys.argv) > 1 and sys.argv[1] == "--download-worker":
         if len(sys.argv) != 4:
