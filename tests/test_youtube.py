@@ -113,12 +113,21 @@ def test_async_download_job_polls_and_returns_file(client, monkeypatch, tmp_path
 
     assert response.status_code == 202
     job_id = response.get_json()["job_id"]
+    queued_ids = []
     try:
         assert started.wait(timeout=1)
         assert client.get(f"/api/download-jobs/{job_id}").get_json()["status"] == "running"
+        for _ in range(app_module.MAX_QUEUED_DOWNLOADS):
+            queued_response = client.post("/api/download-jobs", json={"url": IG})
+            assert queued_response.status_code == 202
+            queued_id = queued_response.get_json()["job_id"]
+            queued_ids.append(queued_id)
+            assert client.get(f"/api/download-jobs/{queued_id}").get_json()["status"] == "queued"
         busy_response = client.post("/api/download-jobs", json={"url": IG})
         assert busy_response.status_code == 429
     finally:
+        for queued_id in queued_ids:
+            app_module.cleanup_download_job(queued_id)
         release.set()
 
     wait_for_job_status(client, job_id, "ready")
@@ -405,6 +414,95 @@ def test_extract_instagram_remux_includes_only_allowed_audio(
     assert data.get("audio_url") == (audio_url if streams_remux else None)
 
 
+@pytest.mark.parametrize(
+    "progressive_acodec,uses_progressive",
+    [
+        (None, True),     # codec sconosciuto: il file progressivo include l'audio
+        ("none", False),  # Instagram dichiara il video muto: resta il percorso DASH
+    ],
+)
+def test_extract_instagram_prefers_progressive_mp4_with_audio(
+    client, fake_ydl, monkeypatch, progressive_acodec, uses_progressive
+):
+    class PageResponse:
+        text = "<html><title>Instagram video</title></html>"
+
+        def raise_for_status(self):
+            pass
+
+    progressive_url = "https://scontent.cdninstagram.com/progressive.mp4?token=p"
+    dash_url = "https://scontent.cdninstagram.com/dash-video.mp4?token=d"
+    monkeypatch.setattr(app_module.requests, "get", lambda *args, **kwargs: PageResponse())
+    monkeypatch.setattr(
+        fake_ydl,
+        "info",
+        {
+            "title": "Instagram video",
+            "formats": [
+                {
+                    "format_id": "1",
+                    "url": progressive_url,
+                    "ext": "mp4",
+                    "protocol": "https",
+                    "acodec": progressive_acodec,
+                },
+                {
+                    "format_id": "dash-123v",
+                    "url": dash_url,
+                    "vcodec": "avc1.64001F",
+                    "acodec": "none",
+                    "ext": "mp4",
+                    "protocol": "https",
+                    "height": 1280,
+                    "tbr": 1800,
+                },
+            ],
+        },
+    )
+
+    data = client.post("/api/extract", json={"url": IG}).get_json()
+
+    if uses_progressive:
+        assert data["videos"] == [progressive_url]
+        assert data["direct_video"] is True
+        assert data["stream_remux"] is False
+    else:
+        assert data["videos"] == [dash_url]
+        assert data["direct_video"] is False
+
+
+def test_download_jobs_wait_in_queue_and_run_in_order(client, monkeypatch, tmp_path):
+    release_first = threading.Event()
+    calls = []
+
+    def prepare_download(source_url):
+        calls.append(source_url)
+        if len(calls) == 1 and not release_first.wait(timeout=2):
+            raise RuntimeError("test download was not released")
+        directory = tmp_path / f"job-{len(calls)}"
+        directory.mkdir()
+        media = directory / "media.mp4"
+        media.write_bytes(b"video")
+        return str(directory), str(media)
+
+    monkeypatch.setattr(app_module, "prepare_social_media_download", prepare_download)
+    first = client.post("/api/download-jobs", json={"url": IG}).get_json()["job_id"]
+    wait_for_job_status(client, first, "running")
+    second = client.post("/api/download-jobs", json={"url": IG + "?2"}).get_json()["job_id"]
+    try:
+        time.sleep(0.05)
+        assert client.get(f"/api/download-jobs/{second}").get_json()["status"] == "queued"
+        assert len(calls) == 1
+    finally:
+        release_first.set()
+
+    wait_for_job_status(client, first, "ready")
+    wait_for_job_status(client, second, "ready")
+    assert len(calls) == 2
+    app_module.cleanup_download_job(first)
+    app_module.cleanup_download_job(second)
+
+
 def test_instagram_stream_rejects_urls_outside_cdn(client, monkeypatch):
     monkeypatch.setattr(app_module, "find_ffmpeg", lambda: "ffmpeg")
 
@@ -528,7 +626,7 @@ def test_proxy_download_streams_upstream_and_closes_response(client, monkeypatch
             pass
 
         def iter_content(self, chunk_size):
-            assert chunk_size == 8192
+            assert chunk_size == app_module.PROXY_CHUNK_SIZE
             yield b"video"
 
         def close(self):

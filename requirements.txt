@@ -2,6 +2,9 @@ Flask==3.0.3
 requests==2.32.3
 beautifulsoup4==4.12.3
 gunicorn==23.0.0
-yt-dlp>=2025.1.15,<2027
-curl-cffi>=0.7.0,<1
+# default: yt-dlp-ejs (script per le challenge JS di YouTube) e dipendenze consigliate.
+# curl-cffi: impersonazione del browser, con versioni compatibili scelte da yt-dlp.
+# deno: runtime JavaScript richiesto da YouTube; senza, molti formati spariscono.
+# La versione minima forza l'aggiornamento anche se Render ha in cache una yt-dlp vecchia.
+yt-dlp[default,curl-cffi,deno]>=2026.12.6,<2027
 imageio-ffmpeg>=0.5.1,<1

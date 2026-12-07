@@ -26,8 +26,10 @@ Poi apri http://localhost:5000 nel browser.
    Per YouTube il server usa direttamente `yt-dlp` e FFmpeg (nessun servizio esterno,
    nessun account Google richiesto all'utente). Prima del download l'utente deve spuntare
    la conferma di avere il diritto di scaricare il video.
-3. I video Instagram progressivi MP4 con tracce H.264/AAC vengono inoltrati direttamente
-   al browser tramite il proxy del server. Per gli altri MP4 HTTPS supportati, FFmpeg unisce
+3. Per Instagram si preferisce l'MP4 progressivo (video e audio già nello stesso file),
+   inoltrato direttamente al browser tramite il proxy del server: il download parte subito
+   e l'audio non va perso. Gli MP4 progressivi H.264/AAC con codec noti seguono lo stesso
+   percorso. Per gli altri MP4 HTTPS supportati, FFmpeg unisce
    le tracce in streaming in un file MP4 copiando i codec originali, senza ricodificare il
    video. Questo mantiene la qualità sorgente e riduce l'attesa; il contenitore MP4 non
    converte però i codec, quindi la riproduzione dipende dal supporto del lettore ai codec
@@ -39,8 +41,9 @@ Poi apri http://localhost:5000 nel browser.
    indefinitamente lo slot di download.
 
 Lo stato dei job è conservato nella memoria del processo; i file pronti scadono dopo
-30 minuti e vengono eliminati alla prima richiesta successiva. È consentito un solo
-download in preparazione alla volta. Un riavvio del servizio annulla i job in corso;
+30 minuti e vengono eliminati alla prima richiesta successiva. Viene preparato un solo
+download alla volta; fino a 3 richieste successive restano in coda (stato `queued`) e
+partono appena si libera lo slot, oltre si risponde 429. Un riavvio del servizio annulla i job in corso;
 l'app deve restare su un solo processo Gunicorn perché i processi non condividono lo stato
 dei job. L'endpoint
 `/api/social-download` resta disponibile per compatibilità, ma esegue il download in modo
@@ -53,6 +56,10 @@ sincrono; per YouTube richiede `rights_confirmed=1`.
   mostra un errore chiaro. Non c'è alcuna garanzia che ogni video sia scaricabile. La
   route sincrona legacy e l'analisi possono richiedere più tempo, per questo Gunicorn
   gira con `--timeout 300`; la UI usa il flusso asincrono per i download video.
+  yt-dlp va installato con gli extra `default,curl-cffi,deno`: YouTube richiede un runtime
+  JavaScript (deno, installato da pip) per risolvere le proprie challenge, altrimenti molti
+  formati spariscono. Se il blocco persiste, configura `YOUTUBE_PROXY` (proxy residenziale)
+  o `YOUTUBE_COOKIES` / il Secret File `youtube_cookies.txt`.
 - **Contenuti privati o che richiedono login**: se il contenuto non è visibile senza essere
   autenticati, questo strumento non troverà nulla di utile. Non implementa (e non
   dovrebbe implementare) l'uso di credenziali per bypassare il login.

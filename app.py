@@ -23,7 +23,11 @@ app = Flask(__name__)
 app.logger.setLevel(logging.INFO)
 
 DOWNLOAD_JOB_TTL_SECONDS = 1800
+# Un solo download pesante alla volta (RAM/CPU limitate su Render); gli altri attendono in coda
+# invece di ricevere subito un errore "download già in corso".
 MAX_ACTIVE_DOWNLOADS = 1
+MAX_QUEUED_DOWNLOADS = 3
+PROXY_CHUNK_SIZE = 256 * 1024
 DOWNLOAD_WORKER_TIMEOUT_SECONDS = 900
 DOWNLOAD_WORKER_RESULT_PREFIX = "SOCIAL_DOWNLOAD_RESULT:"
 DOWNLOAD_TIMEOUT_MESSAGE = (
@@ -33,7 +37,7 @@ DOWNLOAD_TIMEOUT_MESSAGE = (
 MAX_INSTAGRAM_AUDIO_BYTES = 25 * 1024 * 1024
 _download_jobs = {}
 _download_jobs_lock = threading.Lock()
-_active_stream_remuxes = 0
+_download_slots = threading.BoundedSemaphore(MAX_ACTIVE_DOWNLOADS)
 
 
 class DownloadTimeoutError(DownloadError):
@@ -164,6 +168,23 @@ def is_streamable_instagram_audio_format(audio_format: dict) -> bool:
         and audio_format.get("acodec") not in {None, "none"}
         and is_allowed_instagram_media_url(audio_format.get("url") or "")
     )
+
+
+def select_instagram_progressive_format(formats: list[dict]) -> dict | None:
+    """MP4 progressivo di Instagram (le "video_versions" dell'API): un unico file con video
+    e audio già uniti, scaricabile direttamente senza FFmpeg. yt-dlp non ne conosce i codec
+    (vcodec assente) e imposta acodec="none" solo quando Instagram dichiara il video muto."""
+    for video_format in reversed(formats):
+        if (
+            not str(video_format.get("format_id") or "").startswith("dash")
+            and video_format.get("vcodec") is None
+            and video_format.get("acodec") != "none"
+            and video_format.get("ext") == "mp4"
+            and video_format.get("protocol") == "https"
+            and is_allowed_media_url(video_format.get("url") or "")
+        ):
+            return video_format
+    return None
 
 
 def instagram_stream_options(video_format: dict, formats: list[dict]) -> dict:
@@ -328,6 +349,15 @@ def extract_social_media(post_url: str) -> dict:
         result["images"].append(thumbnail)
 
     formats = info.get("formats") or []
+    if get_platform(post_url) == "Instagram":
+        progressive = select_instagram_progressive_format(formats)
+        if progressive:
+            # Percorso più rapido: il browser riceve subito il file originale (video + audio)
+            # tramite il proxy, senza job, senza FFmpeg e senza tracce audio perse.
+            result["videos"].append(progressive["url"])
+            result["direct_video"] = True
+            return result
+
     video_formats = [
         item for item in formats
         if item.get("url") and item.get("vcodec") not in {None, "none"}
@@ -484,6 +514,8 @@ def _prepare_social_media_download(post_url: str, temp_dir: str | None = None):
         "socket_timeout": 30,
         "retries": 2,
         "extractor_retries": 2,
+        # Scarica in parallelo i frammenti dei formati HLS/DASH frammentati.
+        "concurrent_fragment_downloads": 4,
     }
     ffmpeg_path = find_ffmpeg()
     if ffmpeg_path:
@@ -652,6 +684,15 @@ def cleanup_download_job(job_id):
 
 
 def run_download_job(job_id: str, source_url: str, platform: str):
+    # Resta "queued" finché non si libera uno slot di download.
+    _download_slots.acquire()
+    try:
+        _run_download_job(job_id, source_url, platform)
+    finally:
+        _download_slots.release()
+
+
+def _run_download_job(job_id: str, source_url: str, platform: str):
     with _download_jobs_lock:
         job = _download_jobs.get(job_id)
         if not job:
@@ -778,12 +819,12 @@ def start_download_job():
 
     cleanup_expired_download_jobs()
     with _download_jobs_lock:
-        active_jobs = sum(
+        pending_jobs = sum(
             job["status"] in {"queued", "running"}
             for job in _download_jobs.values()
         )
-        if active_jobs + _active_stream_remuxes >= MAX_ACTIVE_DOWNLOADS:
-            return jsonify({"error": "È già in corso un altro download. Riprova tra poco."}), 429
+        if pending_jobs >= MAX_ACTIVE_DOWNLOADS + MAX_QUEUED_DOWNLOADS:
+            return jsonify({"error": "Troppi download in corso. Riprova tra poco."}), 429
 
         job_id = uuid.uuid4().hex
         now = time.time()
@@ -936,8 +977,6 @@ def download_instagram_audio(audio_url: str, temp_dir: str) -> str:
 
 @app.route("/api/instagram-stream-download")
 def instagram_stream_download():
-    global _active_stream_remuxes
-
     video_url = request.args.get("url", "").strip()
     audio_url = request.args.get("audio_url", "").strip() or None
     filename = re.sub(
@@ -958,25 +997,19 @@ def instagram_stream_download():
     if not ffmpeg_path:
         return "FFmpeg non è disponibile per unire le tracce video.", 503
 
-    with _download_jobs_lock:
-        active_jobs = sum(
-            job["status"] in {"queued", "running"}
-            for job in _download_jobs.values()
-        )
-        if active_jobs + _active_stream_remuxes >= MAX_ACTIVE_DOWNLOADS:
-            return "È già in corso un altro download. Riprova tra poco.", 429
-        _active_stream_remuxes += 1
+    if not _download_slots.acquire(blocking=False):
+        return "È già in corso un altro download. Riprova tra poco.", 429
 
     capacity_released = False
+    capacity_lock = threading.Lock()
 
     def release_capacity():
         nonlocal capacity_released
-        global _active_stream_remuxes
-        with _download_jobs_lock:
+        with capacity_lock:
             if capacity_released:
                 return
             capacity_released = True
-            _active_stream_remuxes -= 1
+        _download_slots.release()
 
     temp_dir = None
     video_response = None
@@ -1278,7 +1311,7 @@ def proxy_download():
 
     def generate():
         try:
-            for chunk in upstream.iter_content(chunk_size=8192):
+            for chunk in upstream.iter_content(chunk_size=PROXY_CHUNK_SIZE):
                 if chunk:
                     yield chunk
         finally:
