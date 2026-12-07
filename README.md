@@ -56,10 +56,12 @@ sincrono; per YouTube richiede `rights_confirmed=1`.
   mostra un errore chiaro. Non c'è alcuna garanzia che ogni video sia scaricabile. La
   route sincrona legacy e l'analisi possono richiedere più tempo, per questo Gunicorn
   gira con `--timeout 300`; la UI usa il flusso asincrono per i download video.
-  yt-dlp va installato con gli extra `default,curl-cffi,deno`: YouTube richiede un runtime
-  JavaScript (deno, installato da pip) per risolvere le proprie challenge, altrimenti molti
-  formati spariscono. Se il blocco persiste, configura `YOUTUBE_PROXY` (proxy residenziale)
-  o `YOUTUBE_COOKIES` / il Secret File `youtube_cookies.txt`.
+  Per ridurre i blocchi configura `YOUTUBE_PROXY` (proxy residenziale) o `YOUTUBE_COOKIES` /
+  il Secret File `youtube_cookies.txt`. Il runtime JavaScript `deno` (extra `yt-dlp[deno]`)
+  migliora l'estrazione ma sull'istanza Render attuale è troppo pesante, quindi non è installato.
+- **Instagram e musica con licenza**: dai server negli USA (come l'istanza Render in Oregon)
+  Instagram fornisce senza audio le reel con musica protetta; lo stesso contenuto dall'Italia
+  ha l'audio. Le reel con audio originale funzionano. Per le altre serve un server/proxy europeo.
 - **Contenuti privati o che richiedono login**: se il contenuto non è visibile senza essere
   autenticati, questo strumento non troverà nulla di utile. Non implementa (e non
   dovrebbe implementare) l'uso di credenziali per bypassare il login.
