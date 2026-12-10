@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Sottotitoli automatici gratis per video e reel · Antea Tools</title>
+<meta name="description" content="Genera sottotitoli in italiano per i tuoi video direttamente nel browser: correggi il testo e scarica SRT, VTT o il video con i sottotitoli. Gratis, senza caricare il video su server.">
+<meta name="theme-color" content="#f5f7fa">
+<link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='favicon.svg') }}">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="{{ url_for('static', filename='css/tools.css') }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='css/sottotitoli.css') }}">
+</head>
+<body>
+<a class="skip-link" href="#videoFile">Vai alla scelta del video</a>
+<div class="shell">
+<header class="site-header">
+  <div class="brand"><img src="{{ url_for('static', filename='favicon.svg') }}" alt="" width="34" height="34">Antea Tools</div>
+  <nav class="tool-nav" aria-label="Strumenti"><a href="/">Downloader</a><a href="/sottotitoli" aria-current="page">Sottotitoli</a></nav>
+</header>
+<main>
+  <p class="eyebrow">Sottotitoli gratuiti</p>
+  <h1>Sottotitoli automatici per i tuoi video.</h1>
+  <p class="intro">Carica un video: lo trascriviamo nel tuo browser, senza inviarlo a nessun server. Correggi il testo e scarica i sottotitoli o il video già sottotitolato.</p>
+
+  <section class="workbench" aria-label="Genera sottotitoli">
+    <input type="file" id="videoFile" class="file-input" accept="video/*,audio/*">
+    <label class="dropzone" for="videoFile" id="dropzone">
+      <span class="dropzone-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16V4m0 0-5 5m5-5 5 5M5 20h14"/></svg></span>
+      <span class="dropzone-text" id="dropzoneText"><strong>Scegli un video</strong> o trascinalo qui</span>
+      <small id="dropzoneHint">MP4, MOV, WebM o audio · fino a 20 minuti</small>
+    </label>
+
+    <div class="options">
+      <label class="option">Lingua
+        <select id="language">
+          <option value="italian" selected>Italiano</option>
+          <option value="english">Inglese</option>
+          <option value="spanish">Spagnolo</option>
+          <option value="french">Francese</option>
+          <option value="german">Tedesco</option>
+          <option value="auto">Rileva in automatico</option>
+        </select>
+      </label>
+      <label class="option">Qualità
+        <select id="quality">
+          <option value="fast" selected>Veloce</option>
+          <option value="accurate">Precisa (più lenta)</option>
+        </select>
+      </label>
+      <label class="option">Stile
+        <select id="cueStyle">
+          <option value="reel" selected>Brevi, stile reel</option>
+          <option value="standard">Classici, su due righe</option>
+        </select>
+      </label>
+    </div>
+    <p class="note" id="modelNote">Al primo utilizzo il browser scarica il modello di trascrizione (circa 140 MB), poi lo riusa.</p>
+
+    <button type="button" class="primary generate" id="generateBtn" disabled>Genera sottotitoli</button>
+    <div class="progress" id="progress" hidden><div class="progress-bar" id="progressBar"></div></div>
+    <div id="status" class="status" role="status" aria-live="polite"></div>
+    <p class="partial" id="partial" hidden></p>
+  </section>
+
+  <section class="editor" id="editor" aria-label="Sottotitoli generati" hidden>
+    <div class="preview">
+      <video id="preview" controls playsinline preload="metadata"></video>
+    </div>
+    <div class="cues-panel">
+      <div class="cues-head">
+        <h2>Sottotitoli</h2>
+        <small id="cueCount"></small>
+      </div>
+      <ol class="cue-list" id="cueList"></ol>
+    </div>
+    <div class="actions">
+      <button type="button" class="primary" id="burnBtn">Scarica video con sottotitoli</button>
+      <button type="button" class="secondary" id="srtBtn">File SRT</button>
+      <button type="button" class="secondary" id="vttBtn">File VTT</button>
+      <button type="button" class="secondary" id="copyBtn">Copia testo</button>
+    </div>
+    <p class="note">Il video con sottotitoli si crea riproducendolo: richiede circa quanto la sua durata. Tieni la pagina aperta e in primo piano.</p>
+  </section>
+
+  <ol class="steps" aria-label="Come funziona">
+    <li>Scegli il video</li>
+    <li>Genera e correggi il testo</li>
+    <li>Scarica SRT o video</li>
+  </ol>
+</main>
+<footer class="site-footer">Elaborazione nel tuo browser: il video non viene caricato sui nostri server.</footer>
+</div>
+<script type="module" src="{{ url_for('static', filename='sottotitoli/app.js') }}"></script>
+</body>
+</html>

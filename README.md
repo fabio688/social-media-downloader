@@ -3,6 +3,9 @@
 Webapp Flask per estrarre immagini e video da contenuti pubblici di LinkedIn,
 Instagram e TikTok, incollando il link del contenuto. YouTube non è supportato (vedi sotto).
 
+Include anche un generatore gratuito di sottotitoli (`/sottotitoli`) che lavora interamente
+nel browser (vedi "Generatore di sottotitoli").
+
 ## Avvio rapido
 
 ```bash
@@ -45,6 +48,23 @@ l'app deve restare su un solo processo Gunicorn perché i processi non condivido
 dei job. L'endpoint
 `/api/social-download` resta disponibile per compatibilità, ma esegue il download in modo
 sincrono.
+
+## Generatore di sottotitoli
+
+La pagina `/sottotitoli` trascrive un video caricato dall'utente senza inviarlo al server:
+
+- l'audio viene decodificato nel browser (Web Audio, 16 kHz mono) e passato a un Web Worker;
+- il worker usa [transformers.js](https://github.com/huggingface/transformers.js) 4.3.2 (da jsDelivr)
+  con Whisper `onnx-community/whisper-base_timestamped` (Veloce) o
+  `whisper-small_timestamped` (Precisa), su WebGPU se disponibile, altrimenti WASM.
+  Il modello si scarica la prima volta (150–400 MB) e resta nella cache del browser;
+- i timestamp per parola diventano sottotitoli brevi stile reel o classici su due righe
+  (`static/sottotitoli/cues.js`, testato con `node --test tests/js/`);
+- l'utente corregge il testo e scarica SRT, VTT, il testo, oppure il video con i sottotitoli
+  impressi, creato con canvas + MediaRecorder in tempo reale (MP4 se il browser lo supporta,
+  altrimenti WebM).
+
+Il server serve solo file statici: nessun costo di elaborazione. Limiti: 20 minuti e 600 MB per file.
 
 ## Limiti da conoscere (importanti)
 

@@ -674,6 +674,12 @@ def index():
     return render_template("index.html")
 
 
+@app.route("/sottotitoli", methods=["GET"])
+def subtitles():
+    # The transcription runs entirely in the browser (static/sottotitoli/): no server work here.
+    return render_template("sottotitoli.html")
+
+
 @app.route("/api/extract", methods=["POST"])
 def api_extract():
     data = request.get_json(force=True, silent=True) or {}
