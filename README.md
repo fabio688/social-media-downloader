@@ -18,6 +18,8 @@ python app.py
 
 Poi apri http://localhost:5000 nel browser.
 
+Pagine: `/` elenca gli strumenti, `/downloader` è il downloader, `/sottotitoli` il generatore di sottotitoli.
+
 ## Come funziona
 
 1. Incolli un link pubblico di LinkedIn, Instagram o TikTok per cercare i media.

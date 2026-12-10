@@ -653,7 +653,7 @@ def test_proxy_download_streams_upstream_and_closes_response(client, monkeypatch
 
 
 def test_frontend_has_no_turboscribe_redirect(client):
-    html = client.get("/").get_data(as_text=True)
+    html = client.get("/downloader").get_data(as_text=True)
     assert "turboscribe" not in html.lower()
     assert "rightsConfirm" not in html
     assert 'data-platform="youtube"' not in html

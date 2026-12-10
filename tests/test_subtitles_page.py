@@ -39,6 +39,21 @@ def test_subtitle_assets_are_served(client, path):
 
 
 def test_downloader_links_to_subtitles(client):
-    html = client.get("/").get_data(as_text=True)
+    html = client.get("/downloader").get_data(as_text=True)
     assert 'href="/sottotitoli"' in html
     assert "css/tools.css" in html
+
+
+def test_home_lists_every_tool(client):
+    response = client.get("/")
+    html = response.get_data(as_text=True)
+    assert response.status_code == 200
+    assert 'href="/downloader"' in html
+    assert 'href="/sottotitoli"' in html
+    assert "css/home.css" in html
+
+
+def test_downloader_has_its_own_page(client):
+    html = client.get("/downloader").get_data(as_text=True)
+    assert 'id="postUrl"' in html
+    assert 'aria-current="page">Downloader' in html

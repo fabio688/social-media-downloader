@@ -671,7 +671,12 @@ def _run_download_job(job_id: str, source_url: str, platform: str):
 
 @app.route("/", methods=["GET"])
 def index():
-    return render_template("index.html")
+    return render_template("home.html")
+
+
+@app.route("/downloader", methods=["GET"])
+def downloader():
+    return render_template("downloader.html")
 
 
 @app.route("/sottotitoli", methods=["GET"])

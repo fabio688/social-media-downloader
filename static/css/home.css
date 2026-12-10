@@ -1,0 +1,31 @@
+/* Home page: tool directory. Extends tools.css */
+.tool-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;margin-top:6px}
+.tool-card{position:relative;display:flex;flex-direction:column;gap:18px;min-width:0;padding:24px;border:1px solid #fff;border-radius:var(--radius-l);color:var(--ink);background:#ffffffe6;box-shadow:0 24px 60px #1b31501a,0 2px 6px #1b31500d;text-decoration:none;transition:transform var(--fast) var(--ease),box-shadow var(--fast),border-color var(--fast)}
+.tool-card:hover{border-color:#cdd9ec;box-shadow:0 28px 64px #1b315024,0 2px 6px #1b31500d;transform:translateY(-3px)}
+.tool-card:active{transform:translateY(-1px)}
+.tool-icon{display:grid;place-items:center;width:52px;height:52px;border-radius:16px;color:#fff;background:var(--blue);box-shadow:0 10px 22px #1769e040}
+.tool-card.is-new .tool-icon{background:var(--ink);box-shadow:0 10px 22px #121a2b33}
+.tool-icon svg{width:26px;height:26px}
+.tool-body{display:flex;flex-direction:column;gap:8px;flex:1}
+.tool-name{font:700 24px/1.1 'Space Grotesk',sans-serif;letter-spacing:-.02em}
+.tool-desc{color:var(--muted);font-size:15px;line-height:1.5}
+.tool-tags{display:flex;flex-wrap:wrap;gap:6px;margin-top:4px}
+.tool-tags span{padding:3px 9px;border:1px solid var(--line);border-radius:999px;color:var(--muted);background:#fff;font-size:12px;font-weight:600}
+.tool-cta{display:inline-flex;align-items:center;gap:6px;color:var(--blue);font-size:15px;font-weight:700}
+.tool-cta span{transition:transform var(--fast) var(--ease)}
+.tool-card:hover .tool-cta span{transform:translateX(4px)}
+.tool-badge{position:absolute;top:22px;right:22px;padding:3px 9px;border-radius:999px;color:#fff;background:var(--blue);font-size:11px;font-weight:700;letter-spacing:.06em;text-transform:uppercase}
+
+.perks{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin:22px 0 0;padding:0;list-style:none}
+.perks li{padding-left:14px;border-left:2px solid #c9dbf7;color:var(--muted);font-size:13.5px;line-height:1.45}
+.perks strong{color:var(--ink)}
+
+@media(max-width:640px){
+  .tool-grid{grid-template-columns:1fr}
+  .tool-card{padding:20px;border-radius:18px}
+  .tool-name{font-size:21px}
+  .perks{grid-template-columns:1fr;gap:10px}
+}
+@media(prefers-reduced-motion:reduce){
+  .tool-card:hover,.tool-card:hover .tool-cta span{transform:none}
+}
