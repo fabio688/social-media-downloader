@@ -2,6 +2,7 @@
 // and exports SRT, VTT, plain text or a video with burned-in subtitles.
 import { CUE_STYLES, buildCues, cueAt, normalizeWords, toPlainText, toSrt, toVtt, windowCount } from './cues.js';
 import { pickRecorderFormat, renderSubtitledVideo } from './burn.js';
+import { extractAacAsAdts } from './aac-extract.js';
 
 const SAMPLE_RATE = 16000;
 const MAX_FILE_BYTES = 600 * 1024 * 1024;
@@ -89,18 +90,33 @@ function chooseFile(file) {
   setBusy(false);
 }
 
+function toMono(buffer) {
+  if (buffer.numberOfChannels === 1) return buffer.getChannelData(0);
+  const left = buffer.getChannelData(0);
+  const right = buffer.getChannelData(1);
+  const mono = new Float32Array(left.length);
+  for (let i = 0; i < left.length; i += 1) mono[i] = (left[i] + right[i]) / 2;
+  return mono;
+}
+
+/**
+ * Decodes the file's audio at 16 kHz mono. Safari cannot decode QuickTime (.mov) containers,
+ * so when the direct decode fails we pull the AAC track out of the MP4/MOV and decode that.
+ */
 async function decodeAudio(file) {
   const context = new AudioContext({ sampleRate: SAMPLE_RATE });
   try {
-    const buffer = await context.decodeAudioData(await file.arrayBuffer());
-    if (buffer.numberOfChannels === 1) return { audio: buffer.getChannelData(0), duration: buffer.duration };
-    const left = buffer.getChannelData(0);
-    const right = buffer.getChannelData(1);
-    const mono = new Float32Array(left.length);
-    for (let i = 0; i < left.length; i += 1) mono[i] = (left[i] + right[i]) / 2;
-    return { audio: mono, duration: buffer.duration };
+    let buffer;
+    try {
+      buffer = await context.decodeAudioData(await file.arrayBuffer());
+    } catch {
+      const aac = extractAacAsAdts(await file.arrayBuffer());
+      if (!aac) throw new Error('no-aac-track');
+      buffer = await context.decodeAudioData(aac.adts.buffer);
+    }
+    return { audio: toMono(buffer), duration: buffer.duration };
   } catch {
-    throw new Error('Non riesco a leggere l’audio di questo file. Prova con un MP4 o un MOV.');
+    throw new Error('Non riesco a leggere l’audio di questo file. Prova a esportarlo in MP4 oppure usa Chrome.');
   } finally {
     context.close().catch(() => undefined);
   }

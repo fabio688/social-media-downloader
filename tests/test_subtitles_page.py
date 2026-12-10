@@ -28,6 +28,7 @@ def test_subtitles_page_loads_browser_only_tool(client):
     "/static/sottotitoli/worker.js",
     "/static/sottotitoli/cues.js",
     "/static/sottotitoli/burn.js",
+    "/static/sottotitoli/aac-extract.js",
     "/static/css/tools.css",
     "/static/css/sottotitoli.css",
 ])

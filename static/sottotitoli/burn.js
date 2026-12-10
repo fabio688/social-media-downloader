@@ -105,20 +105,24 @@ export async function renderSubtitledVideo({ file, cues, onProgress }) {
     recorder.addEventListener('dataavailable', (event) => { if (event.data.size) parts.push(event.data); });
     const stopped = waitFor(recorder, 'stop');
 
-    const drawFrame = () => {
+    const paint = () => {
       ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
       drawCaption(ctx, cueAt(cues, video.currentTime)?.text || '', canvas.width, canvas.height);
       onProgress?.(video.duration ? Math.min(1, video.currentTime / video.duration) : 0);
-      if (!video.ended) scheduleFrame(video, drawFrame);
     };
-    drawFrame();
+    const loop = () => {
+      paint();
+      if (!video.ended) scheduleFrame(video, loop);
+    };
+    paint();
     await audioContext.resume();
-    recorder.start(1000);
     const ended = waitFor(video, 'ended');
     await video.play();
-    scheduleFrame(video, drawFrame);
+    // Start recording only once playback runs, so the file does not open on a frozen frame.
+    recorder.start(1000);
+    loop();
     await ended;
-    drawFrame();
+    paint();
     recorder.stop();
     await stopped;
     stream.getTracks().forEach((track) => track.stop());

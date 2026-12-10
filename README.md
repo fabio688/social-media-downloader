@@ -53,7 +53,9 @@ sincrono.
 
 La pagina `/sottotitoli` trascrive un video caricato dall'utente senza inviarlo al server:
 
-- l'audio viene decodificato nel browser (Web Audio, 16 kHz mono) e passato a un Web Worker;
+- l'audio viene decodificato nel browser (Web Audio, 16 kHz mono) e passato a un Web Worker.
+  Safari non decodifica i contenitori QuickTime (.mov, cioè ogni video iPhone): in quel caso
+  `static/sottotitoli/aac-extract.js` estrae la traccia AAC dal file e la passa come stream ADTS;
 - il worker usa [transformers.js](https://github.com/huggingface/transformers.js) 4.3.2 (da jsDelivr)
   con Whisper `onnx-community/whisper-base_timestamped` (Veloce) o
   `whisper-small_timestamped` (Precisa), su WebGPU se disponibile, altrimenti WASM.
