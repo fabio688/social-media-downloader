@@ -72,6 +72,12 @@ Il server serve solo file statici: nessun costo di elaborazione. Limiti: 20 minu
 
 ## Limiti da conoscere (importanti)
 
+- **Render gratuito si addormenta**: dopo 15 minuti senza visite l'istanza si spegne e la
+  visita successiva aspetta 20-50 secondi. Il workflow `.github/workflows/keep-alive.yml`
+  chiama `/healthz` ogni 10 minuti per tenerla sveglia (le 750 ore gratuite al mese bastano
+  per un solo servizio sempre acceso). GitHub sospende i workflow pianificati dopo 60 giorni
+  senza commit: se il sito torna lento, riattivalo dalla scheda Actions del repository.
+
 - **YouTube non è supportato**: YouTube blocca gli IP dei datacenter (come quelli di Render)
   dopo poche richieste ("Sign in to confirm you're not a bot"), sia con `yt-dlp` sia con
   `pytubefix`; lo stesso succede da un server a Francoforte. I link YouTube ricevono quindi

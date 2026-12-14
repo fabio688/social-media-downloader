@@ -685,6 +685,12 @@ def subtitles():
     return render_template("sottotitoli.html")
 
 
+@app.route("/healthz", methods=["GET"])
+def healthz():
+    # Pinged by .github/workflows/keep-alive.yml so the Render free instance does not spin down.
+    return Response("ok", mimetype="text/plain", headers={"Cache-Control": "no-store"})
+
+
 @app.route("/api/extract", methods=["POST"])
 def api_extract():
     data = request.get_json(force=True, silent=True) or {}
