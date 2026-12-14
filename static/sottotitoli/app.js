@@ -3,6 +3,8 @@
 import { CUE_STYLES, buildCues, cueAt, normalizeWords, toPlainText, toSrt, toVtt, windowCount } from './cues.js';
 import { pickRecorderFormat, renderSubtitledVideo } from './burn.js';
 import { extractAacAsAdts } from './aac-extract.js';
+import { createCaptionOverlay } from './preview-overlay.js';
+import { loadSavedStyle, mountStylePanel } from './style-panel.js';
 
 const SAMPLE_RATE = 16000;
 const MAX_FILE_BYTES = 600 * 1024 * 1024;
@@ -18,11 +20,12 @@ const els = {
   language: $('language'), quality: $('quality'), cueStyle: $('cueStyle'), modelNote: $('modelNote'),
   generate: $('generateBtn'), progress: $('progress'), progressBar: $('progressBar'), status: $('status'), partial: $('partial'),
   editor: $('editor'), preview: $('preview'), cueList: $('cueList'), cueCount: $('cueCount'),
-  burn: $('burnBtn'), srt: $('srtBtn'), vtt: $('vttBtn'), copy: $('copyBtn'),
+  burn: $('burnBtn'), srt: $('srtBtn'), vtt: $('vttBtn'), copy: $('copyBtn'), stylePanel: $('stylePanel'),
 };
 
-let state = { file: null, words: [], cues: [], previewUrl: '', trackUrl: '', busy: false, edited: false };
+let state = { file: null, words: [], cues: [], previewUrl: '', busy: false, edited: false, style: loadSavedStyle() };
 let worker = null;
+const overlay = createCaptionOverlay(els.preview, { getCues: () => state.cues, getStyle: () => state.style });
 
 function setState(patch) {
   state = { ...state, ...patch };
@@ -200,26 +203,10 @@ async function generate() {
   }
 }
 
-function refreshTrack() {
-  if (state.trackUrl) URL.revokeObjectURL(state.trackUrl);
-  const trackUrl = URL.createObjectURL(new Blob([toVtt(state.cues)], { type: 'text/vtt' }));
-  setState({ trackUrl });
-  els.preview.querySelectorAll('track').forEach((track) => track.remove());
-  const track = Object.assign(document.createElement('track'), { kind: 'subtitles', label: 'Sottotitoli', srclang: 'it', src: trackUrl, default: true });
-  els.preview.append(track);
-  track.addEventListener('load', () => { track.track.mode = 'showing'; });
-}
-
-let trackTimer = 0;
-function scheduleTrackRefresh() {
-  clearTimeout(trackTimer);
-  trackTimer = setTimeout(refreshTrack, 400);
-}
-
 function applyCues(cues) {
   setState({ cues });
   renderCueList();
-  refreshTrack();
+  overlay.redraw();
 }
 
 function renderCueList() {
@@ -245,6 +232,7 @@ function showEditor() {
   els.preview.src = previewUrl;
   els.editor.hidden = false;
   els.burn.hidden = !pickRecorderFormat();
+  overlay.refreshFont();
   els.editor.scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'start' });
 }
 
@@ -264,6 +252,7 @@ async function burn() {
     const { blob, extension } = await renderSubtitledVideo({
       file: state.file,
       cues: state.cues,
+      style: state.style,
       onProgress: (ratio) => setProgress(ratio),
     });
     download(blob, `${baseName()}-sottotitoli.${extension}`);
@@ -309,7 +298,7 @@ els.cueList.addEventListener('input', (event) => {
   if (!item || event.target.tagName !== 'TEXTAREA') return;
   const index = Number(item.dataset.index);
   setState({ edited: true, cues: state.cues.map((cue, i) => (i === index ? { ...cue, text: event.target.value } : cue)) });
-  scheduleTrackRefresh();
+  overlay.redraw();
 });
 els.cueList.addEventListener('click', (event) => {
   const button = event.target.closest('.cue-time');
@@ -323,3 +312,7 @@ els.vtt.addEventListener('click', () => download(new Blob([toVtt(state.cues)], {
 els.copy.addEventListener('click', copyText);
 els.burn.addEventListener('click', burn);
 els.modelNote.textContent = MODEL_NOTES[els.quality.value];
+mountStylePanel(els.stylePanel, state.style, (style) => {
+  setState({ style });
+  overlay.refreshFont();
+});

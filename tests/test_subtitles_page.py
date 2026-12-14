@@ -29,6 +29,9 @@ def test_subtitles_page_loads_browser_only_tool(client):
     "/static/sottotitoli/cues.js",
     "/static/sottotitoli/burn.js",
     "/static/sottotitoli/aac-extract.js",
+    "/static/sottotitoli/caption-style.js",
+    "/static/sottotitoli/preview-overlay.js",
+    "/static/sottotitoli/style-panel.js",
     "/static/css/tools.css",
     "/static/css/sottotitoli.css",
 ])
@@ -36,6 +39,17 @@ def test_subtitle_assets_are_served(client, path):
     response = client.get(path)
     assert response.status_code == 200
     response.close()
+
+
+def test_subtitles_page_offers_caption_fonts_and_colours(client):
+    html = client.get("/sottotitoli").get_data(as_text=True)
+    assert 'id="stylePanel"' in html
+    for hook in ('data-choices="font"', 'data-choices="textColor"', 'data-choices="effectColor"',
+                 'data-field="effect"', 'data-field="size"', 'data-field="uppercase"'):
+        assert hook in html
+    # Every font offered by caption-style.js must be requested from Google Fonts.
+    for family in ("Anton", "Bebas+Neue", "Montserrat", "Permanent+Marker", "Poppins", "DM+Sans"):
+        assert f"family={family}" in html
 
 
 def test_downloader_links_to_subtitles(client):

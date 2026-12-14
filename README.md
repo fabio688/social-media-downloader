@@ -66,7 +66,12 @@ La pagina `/sottotitoli` trascrive un video caricato dall'utente senza inviarlo 
   (`static/sottotitoli/cues.js`, testato con `node --test tests/js/`);
 - l'utente corregge il testo e scarica SRT, VTT, il testo, oppure il video con i sottotitoli
   impressi, creato con canvas + MediaRecorder in tempo reale (MP4 se il browser lo supporta,
-  altrimenti WebM).
+  altrimenti WebM);
+- l'aspetto dei sottotitoli impressi si sceglie nel pannello "Aspetto": 6 font (Google Fonts),
+  colore del testo, effetto (contorno, riquadro, ombra) con il suo colore, dimensione e
+  maiuscolo. `static/sottotitoli/caption-style.js` disegna sia l'anteprima sopra il video sia il
+  video esportato, quindi l'anteprima è identica al risultato. La scelta resta salvata nel
+  browser (localStorage).
 
 Il server serve solo file statici: nessun costo di elaborazione. Limiti: 20 minuti e 600 MB per file.
 

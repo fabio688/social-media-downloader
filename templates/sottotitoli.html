@@ -11,6 +11,8 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet">
+<!-- Caption fonts: the browser downloads each file only when that font is shown. -->
+<link href="https://fonts.googleapis.com/css2?family=Anton&family=Bebas+Neue&family=Montserrat:wght@800&family=Permanent+Marker&family=Poppins:wght@700&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="{{ url_for('static', filename='css/tools.css') }}">
 <link rel="stylesheet" href="{{ url_for('static', filename='css/sottotitoli.css') }}">
 </head>
@@ -67,8 +69,37 @@
   </section>
 
   <section class="editor" id="editor" aria-label="Sottotitoli generati" hidden>
-    <div class="preview">
-      <video id="preview" controls playsinline preload="metadata"></video>
+    <div class="preview-col">
+      <div class="preview">
+        <video id="preview" controls playsinline preload="metadata"></video>
+      </div>
+      <fieldset class="style-panel" id="stylePanel">
+        <legend>Aspetto dei sottotitoli</legend>
+        <div class="style-field">
+          <span class="style-label" id="fontLabel">Font</span>
+          <div class="font-choices" data-choices="font" role="radiogroup" aria-labelledby="fontLabel"></div>
+        </div>
+        <div class="style-field">
+          <span class="style-label" id="textColorLabel">Colore testo</span>
+          <div class="swatches" data-choices="textColor" role="radiogroup" aria-labelledby="textColorLabel"></div>
+        </div>
+        <div class="style-row">
+          <label class="option">Effetto
+            <select data-field="effect"></select>
+          </label>
+          <label class="option">Dimensione
+            <select data-field="size"></select>
+          </label>
+        </div>
+        <div class="style-field" data-field-group="effectColor">
+          <span class="style-label" id="effectColorLabel">Colore effetto</span>
+          <div class="swatches" data-choices="effectColor" role="radiogroup" aria-labelledby="effectColorLabel"></div>
+        </div>
+        <div class="style-footer">
+          <label class="check"><input type="checkbox" data-field="uppercase"> Tutto maiuscolo</label>
+          <button type="button" class="link-button" data-action="reset">Ripristina</button>
+        </div>
+      </fieldset>
     </div>
     <div class="cues-panel">
       <div class="cues-head">
@@ -83,7 +114,7 @@
       <button type="button" class="secondary" id="vttBtn">File VTT</button>
       <button type="button" class="secondary" id="copyBtn">Copia testo</button>
     </div>
-    <p class="note">Il video con sottotitoli si crea riproducendolo: richiede circa quanto la sua durata. Tieni la pagina aperta e in primo piano.</p>
+    <p class="note">L’anteprima mostra i sottotitoli esattamente come appariranno nel video scaricato. Il video con sottotitoli si crea riproducendolo: richiede circa quanto la sua durata. Tieni la pagina aperta e in primo piano.</p>
   </section>
 
   <ol class="steps" aria-label="Come funziona">
