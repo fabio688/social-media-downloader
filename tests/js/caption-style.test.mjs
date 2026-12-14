@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  DEFAULT_STYLE, EFFECTS, FONTS, SIZES, captionText, drawCaption, fontSizeFor, fontString, normalizeStyle, withAlpha,
+  DEFAULT_STYLE, EFFECTS, FONTS, HIGHLIGHTS, SIZES, captionText, drawCaption, fontSizeFor, fontString, normalizeStyle, withAlpha,
 } from '../../static/sottotitoli/caption-style.js';
 
 /** Minimal 2D context that records draw calls; every glyph is half the font size wide. */
@@ -33,21 +33,24 @@ test('normalizeStyle fills in defaults for a missing or empty style', () => {
 test('normalizeStyle keeps valid choices and lower-cases colours', () => {
   const style = normalizeStyle({
     font: 'anton', textColor: '#FFE14D', effect: 'box', effectColor: '#1769E0', size: 'large', uppercase: true,
+    highlight: 'box', highlightColor: '#7B3FE4',
   });
   assert.deepEqual(style, {
     font: 'anton', textColor: '#ffe14d', effect: 'box', effectColor: '#1769e0', size: 'large', uppercase: true,
+    highlight: 'box', highlightColor: '#7b3fe4',
   });
 });
 
 test('normalizeStyle rejects unknown values instead of passing them to the canvas', () => {
   const style = normalizeStyle({
     font: 'Comic Sans', textColor: 'red; background:url(x)', effect: 'glow', effectColor: '#12', size: 'huge', uppercase: 'yes',
+    highlight: 'blink', highlightColor: 'yellow',
   });
   assert.deepEqual(style, DEFAULT_STYLE);
 });
 
 test('every font, effect and size option has an id and an Italian label', () => {
-  for (const option of [...FONTS, ...EFFECTS, ...SIZES]) {
+  for (const option of [...FONTS, ...EFFECTS, ...SIZES, ...HIGHLIGHTS]) {
     assert.match(option.id, /^[a-z-]+$/);
     assert.ok(option.label.length > 1);
   }
@@ -86,6 +89,7 @@ test('drawCaption draws nothing for an empty cue', () => {
 test('outline effect strokes in the effect colour, then fills in the text colour', () => {
   const ctx = fakeContext();
   drawCaption(ctx, 'Ciao a tutti', 1080, 1920, normalizeStyle({ textColor: '#ffe14d', effectColor: '#1769e0' }));
+  // No active word given: no highlight pass.
   assert.deepEqual(ctx.calls.map((call) => call.op), ['strokeText', 'fillText']);
   assert.equal(ctx.calls[0].strokeStyle, '#1769e0');
   assert.equal(ctx.calls[1].fillStyle, '#ffe14d');
@@ -117,4 +121,51 @@ test('lines wrap inside 84% of the frame width', () => {
   const lines = ctx.calls.filter((call) => call.op === 'fillText');
   assert.ok(lines.length > 1);
   for (const line of lines) assert.ok(ctx.measureText(line.text).width <= 1080 * 0.84, line.text);
+});
+
+test('the default style highlights the spoken word in yellow', () => {
+  assert.equal(DEFAULT_STYLE.highlight, 'color');
+  assert.equal(DEFAULT_STYLE.highlightColor, '#ffe14d');
+});
+
+test('colour highlight repaints only the active word, in the highlight colour, at its place in the line', () => {
+  const ctx = fakeContext();
+  drawCaption(ctx, 'uno due tre', 1080, 1920, normalizeStyle({ highlightColor: '#a3ff3c' }), 1);
+  const fills = ctx.calls.filter((call) => call.op === 'fillText');
+  assert.equal(fills.length, 2);
+  assert.equal(fills[0].text, 'uno due tre');
+  const word = fills[1];
+  assert.equal(word.text, 'due');
+  assert.equal(word.fillStyle, '#a3ff3c');
+  // Line is centred at 540: it starts at 540 - width/2; "due" starts after "uno ".
+  const px = fontSizeFor(DEFAULT_STYLE, 1080, 1920) * 0.5;
+  assert.equal(word.x, 540 - (11 * px) / 2 + 4 * px);
+});
+
+test('the word index runs across wrapped lines', () => {
+  const ctx = fakeContext();
+  const text = 'parola '.repeat(29) + 'ultima';
+  drawCaption(ctx, text, 1080, 1920, DEFAULT_STYLE, 29);
+  const fills = ctx.calls.filter((call) => call.op === 'fillText');
+  const last = fills[fills.length - 1];
+  assert.equal(last.text, 'ultima');
+  assert.equal(last.fillStyle, DEFAULT_STYLE.highlightColor);
+  assert.equal(last.y, fills[fills.length - 2].y);
+});
+
+test('background highlight puts a pill behind the active word and keeps the text colour', () => {
+  const ctx = fakeContext();
+  drawCaption(ctx, 'uno due', 1080, 1920, normalizeStyle({ highlight: 'box', highlightColor: '#7b3fe4', effect: 'none' }), 0);
+  const ops = ctx.calls.map((call) => call.op);
+  assert.deepEqual(ops, ['roundRect', 'fill', 'fillText']);
+  assert.equal(ctx.calls[1].fillStyle, '#7b3fe4');
+  assert.equal(ctx.calls[2].fillStyle, DEFAULT_STYLE.textColor);
+});
+
+test('no highlight when it is switched off or the index is out of range', () => {
+  for (const [style, index] of [[normalizeStyle({ highlight: 'none' }), 0], [DEFAULT_STYLE, 9], [DEFAULT_STYLE, -1]]) {
+    const ctx = fakeContext();
+    drawCaption(ctx, 'uno due', 1080, 1920, style, index);
+    assert.equal(ctx.calls.filter((call) => call.op === 'fillText').length, 1);
+  }
 });

@@ -1,7 +1,7 @@
 // "Aspetto" panel: font, colours, effect, size and uppercase for the captions. The choice is
 // remembered in localStorage so a creator keeps the same look across videos.
 import {
-  DEFAULT_STYLE, EFFECTS, EFFECT_COLORS, FONTS, SIZES, TEXT_COLORS, normalizeStyle,
+  DEFAULT_STYLE, EFFECTS, EFFECT_COLORS, FONTS, HIGHLIGHTS, HIGHLIGHT_COLORS, SIZES, TEXT_COLORS, normalizeStyle,
 } from './caption-style.js';
 
 const STORAGE_KEY = 'antea.captionStyle.v1';
@@ -69,11 +69,15 @@ export function mountStylePanel(root, initialStyle, onChange) {
   const fonts = fontChoices(find('[data-choices="font"]'));
   const text = colorChoices(find('[data-choices="textColor"]'), 'captionTextColor', TEXT_COLORS, 'Colore del testo personalizzato');
   const effectColor = colorChoices(find('[data-choices="effectColor"]'), 'captionEffectColor', EFFECT_COLORS, 'Colore dell’effetto personalizzato');
+  const highlightColor = colorChoices(find('[data-choices="highlightColor"]'), 'captionHighlightColor', HIGHLIGHT_COLORS, 'Colore dell’evidenziazione personalizzato');
+  const highlight = find('[data-field="highlight"]');
+  const highlightColorField = find('[data-field-group="highlightColor"]');
   const effect = find('[data-field="effect"]');
   const size = find('[data-field="size"]');
   const uppercase = find('[data-field="uppercase"]');
   const effectColorField = find('[data-field-group="effectColor"]');
   fillSelect(effect, EFFECTS);
+  fillSelect(highlight, HIGHLIGHTS);
   fillSelect(size, SIZES);
   let style = normalizeStyle(initialStyle);
 
@@ -92,6 +96,9 @@ export function mountStylePanel(root, initialStyle, onChange) {
     size.value = style.size;
     uppercase.checked = style.uppercase;
     effectColorField.hidden = style.effect === 'none';
+    syncColors(highlightColor, style.highlightColor);
+    highlight.value = style.highlight;
+    highlightColorField.hidden = style.highlight === 'none';
   }
 
   function update(patch) {
@@ -107,6 +114,9 @@ export function mountStylePanel(root, initialStyle, onChange) {
   text.custom.addEventListener('input', () => update({ textColor: text.custom.value }));
   effectColor.custom.addEventListener('input', () => update({ effectColor: effectColor.custom.value }));
   effect.addEventListener('change', () => update({ effect: effect.value }));
+  highlight.addEventListener('change', () => update({ highlight: highlight.value }));
+  highlightColor.radios.forEach((input) => input.addEventListener('change', () => update({ highlightColor: input.value })));
+  highlightColor.custom.addEventListener('input', () => update({ highlightColor: highlightColor.custom.value }));
   size.addEventListener('change', () => update({ size: size.value }));
   uppercase.addEventListener('change', () => update({ uppercase: uppercase.checked }));
   find('[data-action="reset"]').addEventListener('click', () => update(DEFAULT_STYLE));

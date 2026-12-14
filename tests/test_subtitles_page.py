@@ -45,7 +45,8 @@ def test_subtitles_page_offers_caption_fonts_and_colours(client):
     html = client.get("/sottotitoli").get_data(as_text=True)
     assert 'id="stylePanel"' in html
     for hook in ('data-choices="font"', 'data-choices="textColor"', 'data-choices="effectColor"',
-                 'data-field="effect"', 'data-field="size"', 'data-field="uppercase"'):
+                 'data-field="effect"', 'data-field="size"', 'data-field="uppercase"',
+                 'data-field="highlight"', 'data-choices="highlightColor"'):
         assert hook in html
     # Every font offered by caption-style.js must be requested from Google Fonts.
     for family in ("Anton", "Bebas+Neue", "Montserrat", "Permanent+Marker", "Poppins", "DM+Sans"):

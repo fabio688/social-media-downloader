@@ -69,7 +69,9 @@ La pagina `/sottotitoli` trascrive un video caricato dall'utente senza inviarlo 
   altrimenti WebM);
 - l'aspetto dei sottotitoli impressi si sceglie nel pannello "Aspetto": 6 font (Google Fonts),
   colore del testo, effetto (contorno, riquadro, ombra) con il suo colore, dimensione e
-  maiuscolo. `static/sottotitoli/caption-style.js` disegna sia l'anteprima sopra il video sia il
+  maiuscolo, più l'evidenziazione della parola pronunciata (colore o sfondo della parola), che
+  usa i tempi per parola di Whisper; se l'utente cambia il numero di parole di una riga, i tempi
+  vengono ridistribuiti in base alla lunghezza delle parole. `static/sottotitoli/caption-style.js` disegna sia l'anteprima sopra il video sia il
   video esportato, quindi l'anteprima è identica al risultato. La scelta resta salvata nel
   browser (localStorage).
 

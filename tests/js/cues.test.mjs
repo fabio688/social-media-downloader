@@ -2,7 +2,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  CUE_STYLES, buildCues, cueAt, formatTimestamp, normalizeWords, toPlainText, toSrt, toVtt, windowCount, wrapLines,
+  CUE_STYLES, activeWordIndex, buildCues, cueAt, formatTimestamp, normalizeWords, toPlainText, toSrt, toVtt, windowCount,
+  wordTimings, wrapLines,
 } from '../../static/sottotitoli/cues.js';
 
 const word = (text, start, end) => ({ text, timestamp: [start, end] });
@@ -75,4 +76,37 @@ test('windowCount matches the 30 s / 5 s stride chunking', () => {
   assert.equal(windowCount(31), 2);
   assert.equal(windowCount(50), 2);
   assert.equal(windowCount(51), 3);
+});
+
+test('cues keep one timing per visible word, with punctuation merged into the previous word', () => {
+  const [cue] = buildCues(normalizeWords([
+    word(' Allora', 0, 0.3), word(' ,', 0.3, 0.35), word(' vediamo', 0.4, 0.8), word(' .', 0.8, 0.85),
+  ]));
+  assert.equal(cue.text, 'Allora, vediamo.');
+  assert.deepEqual(cue.wordTimes, [{ start: 0, end: 0.35 }, { start: 0.4, end: 0.85 }]);
+});
+
+test('wordTimings follows the Whisper timings when the word count is unchanged', () => {
+  const cue = { start: 0, end: 2, text: 'Ciao mondo', wordTimes: [{ start: 0, end: 0.5 }, { start: 1.2, end: 2 }] };
+  assert.deepEqual(wordTimings({ ...cue, text: 'Ciao Mondo!' }), cue.wordTimes);
+});
+
+test('wordTimings spreads time by word length after an edit changes the word count', () => {
+  const cue = { start: 1, end: 3, text: 'ab abcd ab', wordTimes: [{ start: 1, end: 3 }] };
+  const timings = wordTimings(cue);
+  assert.equal(timings.length, 3);
+  assert.deepEqual(timings.map((t) => Number(t.start.toFixed(3))), [1, 1.5, 2.5]);
+  assert.equal(timings[2].end, 3);
+});
+
+test('activeWordIndex is the last word that has started, and stays on it during pauses', () => {
+  const cue = {
+    start: 0, end: 3, text: 'uno due tre',
+    wordTimes: [{ start: 0, end: 0.4 }, { start: 0.5, end: 0.9 }, { start: 2, end: 2.4 }],
+  };
+  assert.equal(activeWordIndex(cue, 0), 0);
+  assert.equal(activeWordIndex(cue, 0.6), 1);
+  assert.equal(activeWordIndex(cue, 1.5), 1);
+  assert.equal(activeWordIndex(cue, 2.9), 2);
+  assert.equal(activeWordIndex({ start: 0, end: 1, text: '  ' }, 0.5), -1);
 });

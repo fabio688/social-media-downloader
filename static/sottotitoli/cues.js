@@ -11,6 +11,7 @@ const MIN_CUE_DURATION_S = 0.7;
 const FALLBACK_WORD_DURATION_S = 0.3;
 const SENTENCE_END = /[.!?…]["»”']?$/;
 const CLAUSE_END = /[,;:]$/;
+const PUNCTUATION_ONLY = /^[,.;:!?…]+$/;
 
 /** Whisper chunks ({text, timestamp:[start,end]}) → clean words ({text, start, end}). */
 export function normalizeWords(chunks) {
@@ -58,12 +59,23 @@ export function wrapLines(text, maxChars) {
   return best ? best.value : text;
 }
 
+/** One {start, end} per visible word: punctuation-only chunks are glued to the previous word, as in joinWords. */
+function visibleWordTimes(words) {
+  return words.reduce((times, word) => {
+    if (PUNCTUATION_ONLY.test(word.text) && times.length) {
+      return [...times.slice(0, -1), { ...times[times.length - 1], end: word.end }];
+    }
+    return [...times, { start: word.start, end: word.end }];
+  }, []);
+}
+
 function makeCue(words, style) {
   const text = joinWords(words);
   return {
     start: words[0].start,
     end: words[words.length - 1].end,
     text: style.maxLines > 1 ? wrapLines(text, style.maxChars) : text,
+    wordTimes: visibleWordTimes(words),
   };
 }
 
@@ -131,6 +143,36 @@ export function toPlainText(cues) {
 /** The cue shown at a given time, or null. */
 export function cueAt(cues, time) {
   return cues.find((cue) => time >= cue.start && time < cue.end && cue.text.trim()) || null;
+}
+
+function cueTokens(cue) {
+  return cue.text.split(/\s+/).filter(Boolean);
+}
+
+/**
+ * When each visible word of a cue is spoken. Uses Whisper's timings while the user's edits keep
+ * the same number of words; otherwise spreads the cue's time over the words by their length.
+ */
+export function wordTimings(cue) {
+  const tokens = cueTokens(cue);
+  if (cue.wordTimes?.length === tokens.length) return cue.wordTimes;
+  const totalChars = tokens.reduce((sum, token) => sum + token.length, 0);
+  const duration = cue.end - cue.start;
+  let elapsed = 0;
+  return tokens.map((token, index) => {
+    const start = cue.start + (duration * elapsed) / totalChars;
+    elapsed += token.length;
+    const end = index === tokens.length - 1 ? cue.end : cue.start + (duration * elapsed) / totalChars;
+    return { start, end };
+  });
+}
+
+/** Index of the word being spoken: the last one that has started (it stays lit during pauses). */
+export function activeWordIndex(cue, time) {
+  const timings = wordTimings(cue);
+  if (!timings.length) return -1;
+  const started = timings.filter((timing) => time >= timing.start).length;
+  return Math.max(0, started - 1);
 }
 
 /** Number of 30-second windows (5 s overlap) the Whisper pipeline processes for this duration. */

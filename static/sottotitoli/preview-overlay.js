@@ -1,6 +1,6 @@
 // Live caption preview: a canvas laid exactly over the picture of the <video> that draws the
 // current cue with drawCaption, the same function used for the exported video.
-import { cueAt } from './cues.js';
+import { activeWordIndex, cueAt } from './cues.js';
 import { drawCaption, fontString } from './caption-style.js';
 
 function scheduleFrame(video, callback) {
@@ -35,13 +35,13 @@ export function createCaptionOverlay(video, { getCues, getStyle }) {
   const ctx = canvas.getContext('2d');
   let looping = false;
 
-  // While paused outside any cue, show the next one so style changes are always visible.
-  function textAt(time) {
+  // While paused outside any cue, show the next one (first word lit) so style changes are always visible.
+  function captionAt(time) {
     const cues = getCues();
     const active = cueAt(cues, time);
-    if (active) return active.text;
-    if (!video.paused || !cues.length) return '';
-    return (cues.find((cue) => cue.start >= time) || cues[cues.length - 1]).text;
+    if (active) return { text: active.text, spoken: activeWordIndex(active, time) };
+    if (!video.paused || !cues.length) return { text: '', spoken: -1 };
+    return { text: (cues.find((cue) => cue.start >= time) || cues[cues.length - 1]).text, spoken: 0 };
   }
 
   function redraw() {
@@ -56,7 +56,8 @@ export function createCaptionOverlay(video, { getCues, getStyle }) {
       left: `${rect.left}px`, top: `${rect.top}px`, width: `${rect.width}px`, height: `${rect.height}px`,
     });
     ctx.clearRect(0, 0, width, height);
-    drawCaption(ctx, textAt(video.currentTime), width, height, getStyle());
+    const { text, spoken } = captionAt(video.currentTime);
+    drawCaption(ctx, text, width, height, getStyle(), spoken);
   }
 
   function loop() {

@@ -1,6 +1,6 @@
 // Burns subtitles into a video in the browser: plays it into a canvas, draws the cue on each
 // frame and records canvas + original audio with MediaRecorder. Runs in real time.
-import { cueAt } from './cues.js';
+import { activeWordIndex, cueAt } from './cues.js';
 import { drawCaption, fontString, normalizeStyle } from './caption-style.js';
 
 const MIME_CANDIDATES = [
@@ -67,7 +67,9 @@ export async function renderSubtitledVideo({ file, cues, style: rawStyle, onProg
 
     const paint = () => {
       ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-      drawCaption(ctx, cueAt(cues, video.currentTime)?.text || '', canvas.width, canvas.height, style);
+      const cue = cueAt(cues, video.currentTime);
+      const spoken = cue ? activeWordIndex(cue, video.currentTime) : -1;
+      drawCaption(ctx, cue?.text || '', canvas.width, canvas.height, style, spoken);
       onProgress?.(video.duration ? Math.min(1, video.currentTime / video.duration) : 0);
     };
     const loop = () => {

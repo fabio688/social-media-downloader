@@ -41,8 +41,24 @@ export const SIZES = Object.freeze([
   { id: 'large', label: 'Grande', scale: 1.25 },
 ]);
 
+export const HIGHLIGHTS = Object.freeze([
+  { id: 'color', label: 'Colore parola' },
+  { id: 'box', label: 'Sfondo parola' },
+  { id: 'none', label: 'Nessuna' },
+]);
+
+export const HIGHLIGHT_COLORS = Object.freeze([
+  { hex: '#ffe14d', label: 'Giallo' },
+  { hex: '#a3ff3c', label: 'Verde lime' },
+  { hex: '#4fc3ff', label: 'Azzurro' },
+  { hex: '#ff5ca8', label: 'Rosa' },
+  { hex: '#ff8a00', label: 'Arancione' },
+  { hex: '#7b3fe4', label: 'Viola' },
+]);
+
 export const DEFAULT_STYLE = Object.freeze({
   font: 'dm-sans', textColor: '#ffffff', effect: 'outline', effectColor: '#000000', size: 'medium', uppercase: false,
+  highlight: 'color', highlightColor: '#ffe14d',
 });
 
 const HEX_COLOR = /^#[0-9a-f]{6}$/i;
@@ -66,6 +82,8 @@ export function normalizeStyle(input) {
     effectColor: pickColor(raw.effectColor, DEFAULT_STYLE.effectColor),
     size: hasId(SIZES, raw.size) ? raw.size : DEFAULT_STYLE.size,
     uppercase: raw.uppercase === true,
+    highlight: hasId(HIGHLIGHTS, raw.highlight) ? raw.highlight : DEFAULT_STYLE.highlight,
+    highlightColor: pickColor(raw.highlightColor, DEFAULT_STYLE.highlightColor),
   });
 }
 
@@ -93,22 +111,56 @@ export function withAlpha(hex, alpha) {
   return `rgba(${(value >> 16) & 255},${(value >> 8) & 255},${value & 255},${alpha})`;
 }
 
+/** Splits text into lines that fit maxWidth; each line is its list of words. */
 function wrapToWidth(ctx, text, maxWidth) {
   const lines = [];
   for (const paragraph of text.split('\n')) {
-    let line = '';
-    for (const word of paragraph.split(' ').filter(Boolean)) {
-      const candidate = line ? `${line} ${word}` : word;
-      if (line && ctx.measureText(candidate).width > maxWidth) {
+    let line = [];
+    for (const word of paragraph.split(/\s+/).filter(Boolean)) {
+      const candidate = [...line, word];
+      if (line.length && ctx.measureText(candidate.join(' ')).width > maxWidth) {
         lines.push(line);
-        line = word;
+        line = [word];
       } else {
         line = candidate;
       }
     }
-    if (line) lines.push(line);
+    if (line.length) lines.push(line);
   }
   return lines;
+}
+
+/** Where the word with the given index sits, across all rows, or null. */
+function locateWord(ctx, rows, wordIndex) {
+  let first = 0;
+  for (const row of rows) {
+    const local = wordIndex - first;
+    first += row.words.length;
+    if (local < 0 || local >= row.words.length) continue;
+    const prefix = row.words.slice(0, local).join(' ');
+    const left = row.x - ctx.measureText(row.text).width / 2 + (local ? ctx.measureText(`${prefix} `).width : 0);
+    const text = row.words[local];
+    return { text, left, width: ctx.measureText(text).width, y: row.y };
+  }
+  return null;
+}
+
+function drawHighlightBox(ctx, word, fontSize, lineHeight, style) {
+  const padX = fontSize * 0.16;
+  const height = lineHeight * 0.94;
+  ctx.fillStyle = style.highlightColor;
+  ctx.beginPath();
+  if (typeof ctx.roundRect === 'function') ctx.roundRect(word.left - padX, word.y - height / 2, word.width + padX * 2, height, fontSize * 0.22);
+  else ctx.rect(word.left - padX, word.y - height / 2, word.width + padX * 2, height);
+  ctx.fill();
+}
+
+/** Repaints the active word in the highlight colour, exactly over its place in the line. */
+function drawHighlightColor(ctx, word, style) {
+  ctx.shadowColor = 'transparent';
+  ctx.textAlign = 'left';
+  ctx.fillStyle = style.highlightColor;
+  ctx.fillText(word.text, word.left, word.y);
 }
 
 function drawBoxes(ctx, rows, fontSize, lineHeight, style) {
@@ -142,8 +194,11 @@ function drawTexts(ctx, rows, fontSize, style) {
   }
 }
 
-/** Draws one cue on a frame of the given size, centred in the lower-middle area. */
-export function drawCaption(ctx, rawText, width, height, rawStyle) {
+/**
+ * Draws one cue on a frame of the given size, centred in the lower-middle area.
+ * activeWord is the index of the spoken word (see activeWordIndex in cues.js), or -1.
+ */
+export function drawCaption(ctx, rawText, width, height, rawStyle, activeWord = -1) {
   const style = normalizeStyle(rawStyle);
   const text = captionText(rawText || '', style);
   if (!text.trim()) return;
@@ -156,8 +211,11 @@ export function drawCaption(ctx, rawText, width, height, rawStyle) {
   const lines = wrapToWidth(ctx, text, width * MAX_LINE_WIDTH);
   const centerY = height * (height > width ? CENTER_Y_PORTRAIT : CENTER_Y_LANDSCAPE);
   const firstY = centerY - ((lines.length - 1) * lineHeight) / 2;
-  const rows = lines.map((line, index) => ({ text: line, x: width / 2, y: firstY + index * lineHeight }));
+  const rows = lines.map((words, index) => ({ words, text: words.join(' '), x: width / 2, y: firstY + index * lineHeight }));
+  const spoken = style.highlight === 'none' || activeWord < 0 ? null : locateWord(ctx, rows, activeWord);
   if (style.effect === 'box') drawBoxes(ctx, rows, fontSize, lineHeight, style);
+  if (spoken && style.highlight === 'box') drawHighlightBox(ctx, spoken, fontSize, lineHeight, style);
   drawTexts(ctx, rows, fontSize, style);
+  if (spoken && style.highlight === 'color') drawHighlightColor(ctx, spoken, style);
   ctx.restore();
 }
