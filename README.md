@@ -77,6 +77,19 @@ La pagina `/sottotitoli` trascrive un video caricato dall'utente senza inviarlo 
 
 Il server serve solo file statici: nessun costo di elaborazione. Limiti: 20 minuti e 600 MB per file.
 
+## Hosting: Cloudflare Pages + Render
+
+- **Cloudflare Pages** serve le pagine (`/`, `/downloader`, `/sottotitoli`) come file statici:
+  sempre accese, senza attese, anche se Render è giù. Impostazioni del progetto Pages:
+  comando di build `pip install -r requirements.txt && python scripts/build_static.py`,
+  cartella di output `dist`, variabile `PYTHON_VERSION=3.13`. Lo script genera le pagine con
+  Flask stesso, quindi sono identiche a quelle del server.
+- **Render** esegue solo il downloader: `functions/api/[[path]].js` e `functions/healthz.js`
+  inoltrano `/api/*` e `/healthz` al servizio Render (`cloudflare/proxy.js`; per cambiare
+  server imposta la variabile `RENDER_ORIGIN` su Pages). Se Render non riesce ad avviarsi,
+  l'API risponde 503 con un messaggio chiaro in italiano.
+- Prova in locale: `python scripts/build_static.py && npx wrangler pages dev dist`.
+
 ## Limiti da conoscere (importanti)
 
 - **Render gratuito si addormenta**: dopo 15 minuti senza visite l'istanza si spegne e la
