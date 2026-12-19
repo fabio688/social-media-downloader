@@ -44,7 +44,32 @@ async function loadTranscriber(quality, device) {
   return transcriber;
 }
 
-async function run(transcriber, audio, language, totalWindows) {
+function specialToken(tokenizer, token) {
+  return tokenizer.encode(token, { add_special_tokens: false })[0];
+}
+
+/**
+ * Whisper's previous-text prompt: the decoder starts as if `prompt` had just been said, which
+ * steers its writing style (e.g. it writes down "ehm" instead of dropping it). Needs a language.
+ */
+function promptedDecoderInput(tokenizer, prompt, language) {
+  return [
+    specialToken(tokenizer, '<|startofprev|>'),
+    ...tokenizer.encode(` ${prompt.trim()}`, { add_special_tokens: false }),
+    specialToken(tokenizer, '<|startoftranscript|>'),
+    specialToken(tokenizer, `<|${language}|>`),
+    specialToken(tokenizer, '<|transcribe|>'),
+  ];
+}
+
+function decodingOptions(tokenizer, language, prompt) {
+  if (prompt && language && language !== 'auto') {
+    return { decoder_input_ids: promptedDecoderInput(tokenizer, prompt, language) };
+  }
+  return { language: language === 'auto' ? null : language, task: 'transcribe' };
+}
+
+async function run(transcriber, { audio, language, prompt, totalWindows }) {
   let doneWindows = 0;
   let partial = '';
   const streamer = new WhisperTextStreamer(transcriber.tokenizer, {
@@ -59,8 +84,7 @@ async function run(transcriber, audio, language, totalWindows) {
     },
   });
   return transcriber(audio, {
-    language: language === 'auto' ? null : language,
-    task: 'transcribe',
+    ...decodingOptions(transcriber.tokenizer, language, prompt),
     return_timestamps: 'word',
     chunk_length_s: CHUNK_LENGTH_S,
     stride_length_s: STRIDE_LENGTH_S,
@@ -68,19 +92,20 @@ async function run(transcriber, audio, language, totalWindows) {
   });
 }
 
-async function transcribe({ audio, quality, language, totalWindows }) {
+async function transcribe(request) {
+  const { quality } = request;
   const preferred = (await hasWebGPU()) ? 'webgpu' : 'wasm';
   try {
     const transcriber = await loadTranscriber(quality, preferred);
     post({ type: 'transcribing', device: preferred });
-    return await run(transcriber, audio, language, totalWindows);
+    return await run(transcriber, request);
   } catch (error) {
     if (preferred !== 'webgpu') throw error;
     // Some GPUs/drivers expose WebGPU but fail on these kernels: retry on the CPU.
     post({ type: 'fallback', reason: error?.message || String(error) });
     const transcriber = await loadTranscriber(quality, 'wasm');
     post({ type: 'transcribing', device: 'wasm' });
-    return run(transcriber, audio, language, totalWindows);
+    return run(transcriber, request);
   }
 }
 

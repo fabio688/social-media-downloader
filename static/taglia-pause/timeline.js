@@ -1,8 +1,12 @@
-// Draws the audio level of the whole video with the cut pauses marked, plus the playhead.
+// Draws the audio level of the whole video with the cut pauses (red) and hesitations (orange)
+// marked, plus the playhead.
 // Clicking or dragging on it moves the preview.
 
 const LOW_DB = -60;
-const COLORS = { kept: '#1769e0', cut: '#e4a1a1', cutBackground: '#fdeeee', playhead: '#121a2b' };
+const COLORS = {
+  kept: '#1769e0', cut: '#e4a1a1', cutBackground: '#fdeeee',
+  hesitation: '#eba55b', hesitationBackground: '#fdf0e1', playhead: '#121a2b',
+};
 
 function loudestInRange(levels, from, to) {
   let loudest = LOW_DB;
@@ -10,19 +14,24 @@ function loudestInRange(levels, from, to) {
   return loudest;
 }
 
-function isCut(cuts, time) {
-  return cuts.some((cut) => time >= cut.start && time < cut.end);
+function inside(ranges, time) {
+  return ranges.some((range) => time >= range.start && time < range.end);
+}
+
+function barColor(cuts, hesitationCuts, time) {
+  if (inside(hesitationCuts, time)) return COLORS.hesitation;
+  return inside(cuts, time) ? COLORS.cut : COLORS.kept;
 }
 
 /**
  * @param {HTMLCanvasElement} canvas
- * @param {{getData: () => ({levels: Float32Array, cuts: Array<{start:number,end:number}>, duration: number}), getTime: () => number, onSeek: (time:number) => void}} options
+ * @param {{getData: () => ({levels: Float32Array, cuts: Array<{start:number,end:number}>, hesitationCuts: Array<{start:number,end:number}>, duration: number}), getTime: () => number, onSeek: (time:number) => void}} options
  */
 export function createTimeline(canvas, { getData, getTime, onSeek }) {
   const ctx = canvas.getContext('2d');
 
   function draw() {
-    const { levels, cuts, duration } = getData();
+    const { levels, cuts, hesitationCuts = [], duration } = getData();
     const ratio = window.devicePixelRatio || 1;
     const width = canvas.clientWidth;
     const height = canvas.clientHeight;
@@ -35,7 +44,10 @@ export function createTimeline(canvas, { getData, getTime, onSeek }) {
 
     const secondsToX = (seconds) => (seconds / duration) * width;
     ctx.fillStyle = COLORS.cutBackground;
-    cuts.forEach((cut) => ctx.fillRect(secondsToX(cut.start), 0, Math.max(1, secondsToX(cut.end - cut.start)), height));
+    const shade = (range) => ctx.fillRect(secondsToX(range.start), 0, Math.max(1, secondsToX(range.end - range.start)), height);
+    cuts.forEach(shade);
+    ctx.fillStyle = COLORS.hesitationBackground;
+    hesitationCuts.forEach(shade);
 
     const barWidth = 2;
     const step = 3;
@@ -45,7 +57,7 @@ export function createTimeline(canvas, { getData, getTime, onSeek }) {
       const to = Math.max(from + 1, Math.floor(((x + step) / width) * levels.length));
       const loudness = (loudestInRange(levels, from, to) - LOW_DB) / -LOW_DB;
       const barHeight = Math.max(2, loudness * (height - 8));
-      ctx.fillStyle = isCut(cuts, ((x + step / 2) / width) * duration) ? COLORS.cut : COLORS.kept;
+      ctx.fillStyle = barColor(cuts, hesitationCuts, ((x + step / 2) / width) * duration);
       ctx.fillRect(x, middle - barHeight / 2, barWidth, barHeight);
     }
 

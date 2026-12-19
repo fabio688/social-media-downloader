@@ -60,7 +60,8 @@ La pagina `/sottotitoli` trascrive un video caricato dall'utente senza inviarlo 
 - l'audio viene decodificato nel browser (Web Audio, 16 kHz mono) e passato a un Web Worker.
   Safari non decodifica i contenitori QuickTime (.mov, cioè ogni video iPhone): in quel caso
   `static/shared/aac-extract.js` estrae la traccia AAC dal file e la passa come stream ADTS;
-- il worker usa [transformers.js](https://github.com/huggingface/transformers.js) 4.3.2 (da jsDelivr)
+- il worker (`static/shared/transcribe-worker.js`, guidato da `static/shared/transcriber.js` e
+  condiviso con Taglia pause) usa [transformers.js](https://github.com/huggingface/transformers.js) 4.3.2 (da jsDelivr)
   con Whisper `onnx-community/whisper-base_timestamped` (Veloce) o
   `whisper-small_timestamped` (Precisa), su WebGPU se disponibile, altrimenti WASM.
   Il modello si scarica la prima volta (150–400 MB) e resta nella cache del browser;
@@ -81,8 +82,8 @@ Il server serve solo file statici: nessun costo di elaborazione. Limiti: 20 minu
 
 ## Taglia pause
 
-La pagina `/taglia-pause` toglie le pause dal parlato e restituisce un video compattato, sempre
-senza inviare il file al server:
+La pagina `/taglia-pause` toglie dal parlato le pause e le esitazioni («ehm», «uhm») e restituisce
+un video compattato, sempre senza inviare il file al server:
 
 - l'audio viene decodificato nel browser (`static/shared/media.js`, con lo stesso ripiego AAC per
   i .mov su Safari) e misurato a blocchi di 10 ms (`static/taglia-pause/silence.js`);
@@ -93,9 +94,19 @@ senza inviare il file al server:
   intorno al parlato (0,25, 0,15 o 0,07 s); i rumori brevi dentro una pausa (click, respiri sotto
   80 ms) contano come pausa. Il risultato si aggiorna subito: statistiche, timeline del volume con
   le pause in rosso (cliccabile) e anteprima che salta le parti tagliate;
+- le esitazioni non sono silenzi, quindi servono le parole: subito dopo le pause la pagina
+  trascrive l'audio in italiano con lo stesso Whisper dei sottotitoli (modello Veloce), ma con un
+  prompt che contiene già delle esitazioni (`HESITATION_PROMPT`). Senza prompt Whisper le scrive
+  come parole vere («è», «un») o le omette; con il prompt scrive «ehm», «uhm», «mmm», «eh».
+  `static/taglia-pause/fillers.js` taglia questi suoni e le ripetizioni della stessa vocale
+  («e e e»; una «e» o «e è» restano, perché sono parole). Ogni taglio finisce nel punto più
+  silenzioso tra la parola e l'esitazione, per non lasciare l'attacco dell'«ehm». Se il modello
+  si inceppa e ripete lo stesso token 5 o più volte, in quel tratto non taglia esitazioni.
+  Le esitazioni sono in arancione sulla timeline; l'opzione si può spegnere;
 - il video finale si crea come quello dei sottotitoli: canvas + MediaRecorder, riproducendo solo
-  le parti che restano e mettendo in pausa la registrazione durante ogni salto
-  (`static/taglia-pause/render.js`). Richiede circa la durata finale del video.
+  le parti che restano con due lettori nascosti che si alternano (mentre uno suona, l'altro è già
+  posizionato sulla parte successiva), così i salti sono istantanei e la registrazione non si
+  ferma mai (`static/taglia-pause/render.js`). Richiede circa la durata finale del video.
 
 Gli stili comuni ai due strumenti nel browser stanno in `static/css/workbench.css`.
 

@@ -1,27 +1,37 @@
-// "Taglia pause" UI: reads the audio, finds the pauses, previews the video without them and
-// exports the compacted video. Everything runs in the browser.
+// "Taglia pause" UI: reads the audio, finds the pauses and the hesitations ("ehm", "uhm"),
+// previews the video without them and exports the compacted video. Everything runs in the browser.
 import { decodeAudio, download, pickRecorderFormat, scheduleFrame } from '../shared/media.js';
+import { transcribeAudio } from '../shared/transcriber.js';
+import { normalizeWords, windowCount } from '../sottotitoli/cues.js';
+import { HESITATION_PROMPT, findHesitationCuts, mergeCuts } from './fillers.js';
 import {
-  MARGIN_PRESETS, PAUSE_PRESETS, autoThreshold, computeLevels, extendWithSilence, findCuts, keepSegments, skipTarget, totalLength,
+  FRAME_SECONDS, MARGIN_PRESETS, PAUSE_PRESETS, autoThreshold, computeLevels, extendWithSilence, findCuts, keepSegments, skipTarget, totalLength,
 } from './silence.js';
 import { renderCompactedVideo } from './render.js';
 import { createTimeline } from './timeline.js';
 
-// Loudness analysis needs no detail above speech frequencies: a low rate keeps memory small.
+// Loudness analysis needs no detail above speech frequencies, and Whisper expects 16 kHz.
 const SAMPLE_RATE = 16000;
+// The hesitation prompt is Italian, and so are the people this tool is for.
+const SPEECH_LANGUAGE = 'it';
 const MAX_FILE_BYTES = 600 * 1024 * 1024;
 const MAX_DURATION_S = 20 * 60;
 
 const $ = (id) => document.getElementById(id);
 const els = {
   file: $('videoFile'), dropzone: $('dropzone'), dropzoneText: $('dropzoneText'), dropzoneHint: $('dropzoneHint'),
-  pauses: $('pauses'), margin: $('margin'), progress: $('progress'), progressBar: $('progressBar'), status: $('status'),
+  pauses: $('pauses'), margin: $('margin'), hesitations: $('hesitations'), progress: $('progress'), progressBar: $('progressBar'), status: $('status'),
   editor: $('editor'), preview: $('preview'), timeline: $('timeline'), skip: $('skipPauses'),
   original: $('statOriginal'), compacted: $('statCompacted'), saved: $('statSaved'), cutCount: $('statCuts'),
+  hesitationCount: $('statHesitations'),
   export: $('exportBtn'),
 };
 
-let state = { file: null, levels: null, threshold: null, duration: 0, cuts: [], busy: false, previewUrl: '' };
+// words: null until the hesitation search has run; listening: that search is in progress.
+let state = {
+  file: null, levels: null, threshold: null, duration: 0, words: null, listening: false, listenError: '',
+  pauseCuts: [], hesitationCuts: [], cuts: [], busy: false, previewUrl: '',
+};
 
 function setState(patch) {
   state = { ...state, ...patch };
@@ -38,11 +48,17 @@ function setProgress(ratio) {
   if (typeof ratio === 'number') els.progressBar.style.transform = `scaleX(${Math.max(0, Math.min(1, ratio))})`;
 }
 
+function canExport() {
+  return !state.busy && !state.listening && state.cuts.length > 0;
+}
+
 function setBusy(busy) {
   setState({ busy });
-  els.export.disabled = busy || !state.cuts.length;
+  els.export.disabled = !canExport();
   els.export.classList.toggle('is-loading', busy && !els.editor.hidden);
-  [els.file, els.pauses, els.margin].forEach((el) => { el.disabled = busy; });
+  els.file.disabled = busy || state.listening;
+  els.hesitations.disabled = busy || state.listening;
+  [els.pauses, els.margin].forEach((el) => { el.disabled = busy; });
 }
 
 function formatBytes(bytes) {
@@ -63,22 +79,44 @@ function baseName() {
 }
 
 const timeline = createTimeline(els.timeline, {
-  getData: () => ({ levels: state.levels, cuts: state.cuts, duration: state.duration }),
+  getData: () => ({ levels: state.levels, cuts: state.cuts, hesitationCuts: state.hesitationCuts, duration: state.duration }),
   getTime: () => els.preview.currentTime || 0,
   onSeek: (time) => { els.preview.currentTime = time; timeline.draw(); },
 });
 
 function recomputeCuts() {
   if (!state.levels) return;
-  const cuts = findCuts(state.levels, {
+  const padding = MARGIN_PRESETS[els.margin.value].padding;
+  const pauseCuts = findCuts(state.levels, {
     threshold: state.threshold,
     minSilence: PAUSE_PRESETS[els.pauses.value].minSilence,
-    padding: MARGIN_PRESETS[els.margin.value].padding,
+    padding,
     duration: state.duration,
   });
-  setState({ cuts });
+  const hesitationCuts = els.hesitations.checked && state.words
+    ? findHesitationCuts(state.words, { padding, duration: state.duration, levels: state.levels, frameSeconds: FRAME_SECONDS })
+    : [];
+  setState({ pauseCuts, hesitationCuts, cuts: mergeCuts(pauseCuts, hesitationCuts) });
   renderSummary();
   timeline.draw();
+}
+
+function hesitationStat() {
+  if (!els.hesitations.checked) return '—';
+  if (state.listening) return '…';
+  return state.words ? String(state.hesitationCuts.length) : '—';
+}
+
+function summaryMessage() {
+  if (els.hesitations.checked && state.listenError) return { text: `${state.listenError} Le pause sono comunque tagliate.`, type: 'error' };
+  if (state.threshold === null && !state.hesitationCuts.length) {
+    return { text: 'Il volume resta uguale dall’inizio alla fine: non riesco a distinguere le pause dal parlato (c’è musica di sottofondo?).', type: 'error' };
+  }
+  if (!state.cuts.length) {
+    return { text: 'Con queste impostazioni non c’è niente da tagliare. Prova «Tutte, ritmo serrato».', type: 'info' };
+  }
+  const found = state.hesitationCuts.length ? 'Pause ed esitazioni trovate' : 'Pause trovate';
+  return { text: `${found}. Guarda l’anteprima: salta già le parti tagliate.`, type: 'info' };
 }
 
 function renderSummary() {
@@ -87,19 +125,16 @@ function renderSummary() {
   els.original.textContent = formatClock(state.duration);
   els.compacted.textContent = formatClock(kept);
   els.saved.textContent = state.cuts.length ? `${formatSaved(saved)} (−${Math.round((saved / state.duration) * 100)}%)` : '0 s';
-  els.cutCount.textContent = String(state.cuts.length);
-  els.export.disabled = state.busy || !state.cuts.length;
-  if (state.threshold === null) {
-    setStatus('Il volume resta uguale dall’inizio alla fine: non riesco a distinguere le pause dal parlato (c’è musica di sottofondo?).', 'error');
-  } else if (!state.cuts.length) {
-    setStatus('Con queste impostazioni non ci sono pause da tagliare. Prova «Tutte, ritmo serrato».', 'info');
-  } else {
-    setStatus('Pause trovate. Guarda l’anteprima: salta già le parti tagliate.', 'info');
-  }
+  els.cutCount.textContent = String(state.pauseCuts.length);
+  els.hesitationCount.textContent = hesitationStat();
+  els.export.disabled = !canExport();
+  if (state.listening) return;
+  const { text, type } = summaryMessage();
+  setStatus(text, type);
 }
 
 function chooseFile(file) {
-  if (!file || state.busy) return;
+  if (!file || state.busy || state.listening) return;
   if (!/^video\//.test(file.type) && !/\.(mp4|mov|m4v|webm|mkv)$/i.test(file.name)) {
     setStatus('Il file scelto non sembra un video.', 'error');
     return;
@@ -108,7 +143,9 @@ function chooseFile(file) {
     setStatus(`Il file è troppo grande (${formatBytes(file.size)}). Il limite è ${formatBytes(MAX_FILE_BYTES)}.`, 'error');
     return;
   }
-  setState({ file, levels: null, threshold: null, duration: 0, cuts: [] });
+  setState({
+    file, levels: null, threshold: null, duration: 0, words: null, listenError: '', pauseCuts: [], hesitationCuts: [], cuts: [],
+  });
   els.dropzone.classList.add('has-file');
   els.dropzoneText.textContent = file.name;
   els.dropzoneHint.textContent = `${formatBytes(file.size)} · tocca per cambiare file`;
@@ -127,12 +164,61 @@ async function analyse() {
     setState({ levels, threshold: autoThreshold(levels), duration });
     showEditor();
     recomputeCuts();
+    setProgress(null);
+    setBusy(false);
+    if (els.hesitations.checked) await findHesitations(audio);
   } catch (error) {
     setStatus(error.message || 'Non sono riuscito ad analizzare il video.', 'error');
   } finally {
     setProgress(null);
     setBusy(false);
   }
+}
+
+function showListeningEvent(data) {
+  const prefix = 'Cerco «ehm» ed esitazioni';
+  if (data.type === 'loading') {
+    setStatus(`${prefix}: preparo il riconoscimento vocale...`);
+    setProgress('indeterminate');
+  } else if (data.type === 'download') {
+    setStatus(`${prefix}: scarico il riconoscimento vocale ${Math.round(data.progress || 0)}%${data.total ? ` di ${formatBytes(data.total)}` : ''} (solo la prima volta)`);
+    setProgress((data.progress || 0) / 100);
+  } else if (data.type === 'transcribing') {
+    setStatus(`${prefix}: ascolto le parole...`);
+    setProgress(0.02);
+  } else if (data.type === 'progress') {
+    setStatus(`${prefix}: parte ${data.done} di ${data.total}...`);
+    setProgress(data.done / data.total);
+  }
+}
+
+/** Listens to the words to find "ehm", "uhm" and drawn-out sounds; the pauses stay usable meanwhile. */
+async function findHesitations(audioOrNull) {
+  if (state.listening || state.words || !state.file) return;
+  const file = state.file;
+  setState({ listening: true, listenError: '' });
+  setBusy(state.busy);
+  renderSummary();
+  showListeningEvent({ type: 'loading' });
+  try {
+    const audio = audioOrNull || (await decodeAudio(file, SAMPLE_RATE)).audio;
+    const chunks = await transcribeAudio(audio, {
+      quality: 'fast', language: SPEECH_LANGUAGE, prompt: HESITATION_PROMPT, totalWindows: windowCount(state.duration),
+    }, showListeningEvent);
+    if (state.file === file) setState({ words: normalizeWords(chunks) });
+  } catch (error) {
+    if (state.file === file) setState({ listenError: `Non sono riuscito a cercare le esitazioni (${error.message || 'errore sconosciuto'}).` });
+  } finally {
+    setState({ listening: false });
+    setProgress(null);
+    setBusy(state.busy);
+    recomputeCuts();
+  }
+}
+
+function toggleHesitations() {
+  if (els.hesitations.checked && !state.words && state.levels) findHesitations(null);
+  else recomputeCuts();
 }
 
 function showEditor() {
@@ -164,7 +250,7 @@ function followPreview() {
 }
 
 async function exportVideo() {
-  if (state.busy || !state.cuts.length) return;
+  if (!canExport()) return;
   setBusy(true);
   setProgress(0);
   setStatus('Creo il video senza pause: tieni la pagina aperta e in primo piano...');
@@ -203,6 +289,7 @@ els.dropzone.addEventListener('drop', (event) => {
   chooseFile(event.dataTransfer?.files?.[0]);
 });
 [els.pauses, els.margin].forEach((select) => select.addEventListener('change', recomputeCuts));
+els.hesitations.addEventListener('change', toggleHesitations);
 els.preview.addEventListener('play', () => scheduleFrame(els.preview, followPreview));
 els.preview.addEventListener('loadedmetadata', fitToVideoLength);
 ['seeked', 'pause', 'loadedmetadata'].forEach((name) => els.preview.addEventListener(name, () => timeline.draw()));

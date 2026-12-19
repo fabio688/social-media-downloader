@@ -17,7 +17,7 @@ def test_build_writes_every_page_identical_to_flask(tmp_path):
 
 def test_build_copies_static_assets(tmp_path):
     build(tmp_path)
-    for asset in ("static/css/tools.css", "static/sottotitoli/app.js", "static/sottotitoli/worker.js", "static/favicon.svg"):
+    for asset in ("static/css/tools.css", "static/sottotitoli/app.js", "static/shared/transcribe-worker.js", "static/favicon.svg"):
         assert (tmp_path / asset).is_file(), asset
 
 

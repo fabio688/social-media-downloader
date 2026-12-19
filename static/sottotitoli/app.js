@@ -3,6 +3,7 @@
 import { CUE_STYLES, buildCues, cueAt, normalizeWords, toPlainText, toSrt, toVtt, windowCount } from './cues.js';
 import { renderSubtitledVideo } from './burn.js';
 import { decodeAudio, download, pickRecorderFormat } from '../shared/media.js';
+import { transcribeAudio } from '../shared/transcriber.js';
 import { createCaptionOverlay } from './preview-overlay.js';
 import { loadSavedStyle, mountStylePanel } from './style-panel.js';
 
@@ -24,7 +25,6 @@ const els = {
 };
 
 let state = { file: null, words: [], cues: [], previewUrl: '', busy: false, edited: false, style: loadSavedStyle() };
-let worker = null;
 const overlay = createCaptionOverlay(els.preview, { getCues: () => state.cues, getStyle: () => state.style });
 
 function setState(patch) {
@@ -84,56 +84,34 @@ function chooseFile(file) {
   setBusy(false);
 }
 
-function getWorker() {
-  if (!worker) worker = new Worker(new URL('./worker.js', import.meta.url), { type: 'module' });
-  return worker;
-}
-
-function transcribeInWorker(audio, totalWindows) {
-  return new Promise((resolve, reject) => {
-    const activeWorker = getWorker();
-    const onMessage = ({ data }) => {
-      switch (data.type) {
-        case 'loading':
-          setStatus('Preparo il modello di trascrizione...');
-          setProgress('indeterminate');
-          break;
-        case 'download':
-          setStatus(`Scarico il modello: ${Math.round(data.progress || 0)}%${data.total ? ` di ${formatBytes(data.total)}` : ''} (solo la prima volta)`);
-          setProgress((data.progress || 0) / 100);
-          break;
-        case 'transcribing':
-          setStatus(`Trascrivo l’audio${data.device === 'webgpu' ? ' con la scheda grafica' : ''}...`);
-          setProgress(0.02);
-          break;
-        case 'fallback':
-          setStatus('La scheda grafica non è compatibile: continuo con il processore, sarà più lento.');
-          break;
-        case 'progress':
-          setStatus(`Trascrivo l’audio: parte ${data.done} di ${data.total}...`);
-          setProgress(data.done / data.total);
-          break;
-        case 'partial':
-          els.partial.hidden = false;
-          els.partial.textContent = `…${data.text}`;
-          break;
-        case 'result':
-          activeWorker.removeEventListener('message', onMessage);
-          resolve(data.chunks);
-          break;
-        case 'error':
-          activeWorker.removeEventListener('message', onMessage);
-          reject(new Error(data.message));
-          break;
-        default:
-          break;
-      }
-    };
-    activeWorker.addEventListener('message', onMessage);
-    activeWorker.postMessage({
-      type: 'transcribe', audio, totalWindows, quality: els.quality.value, language: els.language.value,
-    }, [audio.buffer]);
-  });
+function showTranscriptionEvent(data) {
+  switch (data.type) {
+    case 'loading':
+      setStatus('Preparo il modello di trascrizione...');
+      setProgress('indeterminate');
+      break;
+    case 'download':
+      setStatus(`Scarico il modello: ${Math.round(data.progress || 0)}%${data.total ? ` di ${formatBytes(data.total)}` : ''} (solo la prima volta)`);
+      setProgress((data.progress || 0) / 100);
+      break;
+    case 'transcribing':
+      setStatus(`Trascrivo l’audio${data.device === 'webgpu' ? ' con la scheda grafica' : ''}...`);
+      setProgress(0.02);
+      break;
+    case 'fallback':
+      setStatus('La scheda grafica non è compatibile: continuo con il processore, sarà più lento.');
+      break;
+    case 'progress':
+      setStatus(`Trascrivo l’audio: parte ${data.done} di ${data.total}...`);
+      setProgress(data.done / data.total);
+      break;
+    case 'partial':
+      els.partial.hidden = false;
+      els.partial.textContent = `…${data.text}`;
+      break;
+    default:
+      break;
+  }
 }
 
 async function generate() {
@@ -146,7 +124,9 @@ async function generate() {
   try {
     const { audio, duration } = await decodeAudio(state.file, SAMPLE_RATE);
     if (duration > MAX_DURATION_S) throw new Error(`Il video dura ${formatClock(duration)}: il limite gratuito è ${MAX_DURATION_S / 60} minuti.`);
-    const chunks = await transcribeInWorker(audio, windowCount(duration));
+    const chunks = await transcribeAudio(audio, {
+      quality: els.quality.value, language: els.language.value, totalWindows: windowCount(duration),
+    }, showTranscriptionEvent);
     const words = normalizeWords(chunks);
     if (!words.length) throw new Error('Non ho trovato parlato in questo video.');
     setState({ words, edited: false });

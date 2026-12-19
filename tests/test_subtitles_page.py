@@ -25,7 +25,7 @@ def test_subtitles_page_loads_browser_only_tool(client):
 
 @pytest.mark.parametrize("path", [
     "/static/sottotitoli/app.js",
-    "/static/sottotitoli/worker.js",
+    "/static/shared/transcribe-worker.js",
     "/static/sottotitoli/cues.js",
     "/static/sottotitoli/burn.js",
     "/static/shared/aac-extract.js",
