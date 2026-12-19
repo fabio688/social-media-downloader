@@ -14,6 +14,7 @@
 <!-- Caption fonts: the browser downloads each file only when that font is shown. -->
 <link href="https://fonts.googleapis.com/css2?family=Anton&family=Bebas+Neue&family=Montserrat:wght@800&family=Permanent+Marker&family=Poppins:wght@700&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="{{ url_for('static', filename='css/tools.css') }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='css/workbench.css') }}">
 <link rel="stylesheet" href="{{ url_for('static', filename='css/sottotitoli.css') }}">
 </head>
 <body>
@@ -21,7 +22,7 @@
 <div class="shell">
 <header class="site-header">
   <a class="brand" href="/"><img src="{{ url_for('static', filename='favicon.svg') }}" alt="" width="34" height="34">Antea Tools</a>
-  <nav class="tool-nav" aria-label="Strumenti"><a href="/downloader">Downloader</a><a href="/sottotitoli" aria-current="page">Sottotitoli</a></nav>
+  {% with current = 'sottotitoli' %}{% include '_nav.html' %}{% endwith %}
 </header>
 <main>
   <p class="eyebrow">Sottotitoli gratuiti</p>

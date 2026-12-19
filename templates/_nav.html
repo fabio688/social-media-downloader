@@ -1,0 +1,5 @@
+{#- Tool navigation shared by every page. Set `current` to the active tool's slug. -#}
+{%- set tools = [('downloader', 'Downloader'), ('sottotitoli', 'Sottotitoli'), ('taglia-pause', 'Taglia pause')] -%}
+<nav class="tool-nav" aria-label="Strumenti">
+  {%- for slug, label in tools %}<a href="/{{ slug }}"{% if current == slug %} aria-current="page"{% endif %}>{{ label }}</a>{% endfor -%}
+</nav>

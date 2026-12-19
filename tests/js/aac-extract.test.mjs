@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { extractAacAsAdts } from '../../static/sottotitoli/aac-extract.js';
+import { extractAacAsAdts } from '../../static/shared/aac-extract.js';
 
 const fixture = (name) => {
   const bytes = readFileSync(new URL(`./fixtures/${name}`, import.meta.url));

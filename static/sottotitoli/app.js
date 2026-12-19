@@ -1,8 +1,8 @@
 // Subtitle generator UI: decodes audio, sends it to the Whisper worker, lets the user edit cues
 // and exports SRT, VTT, plain text or a video with burned-in subtitles.
 import { CUE_STYLES, buildCues, cueAt, normalizeWords, toPlainText, toSrt, toVtt, windowCount } from './cues.js';
-import { pickRecorderFormat, renderSubtitledVideo } from './burn.js';
-import { extractAacAsAdts } from './aac-extract.js';
+import { renderSubtitledVideo } from './burn.js';
+import { decodeAudio, download, pickRecorderFormat } from '../shared/media.js';
 import { createCaptionOverlay } from './preview-overlay.js';
 import { loadSavedStyle, mountStylePanel } from './style-panel.js';
 
@@ -63,15 +63,6 @@ function baseName() {
   return (state.file?.name || 'video').replace(/\.[^.]+$/, '').replace(/[^\w\-]+/g, '-').slice(0, 60) || 'video';
 }
 
-function download(blob, filename) {
-  const url = URL.createObjectURL(blob);
-  const link = Object.assign(document.createElement('a'), { href: url, download: filename });
-  document.body.append(link);
-  link.click();
-  link.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 60000);
-}
-
 function chooseFile(file) {
   if (!file) return;
   if (!/^(video|audio)\//.test(file.type) && !/\.(mp4|mov|m4v|webm|mkv|mp3|m4a|wav|aac|ogg)$/i.test(file.name)) {
@@ -91,38 +82,6 @@ function chooseFile(file) {
   setProgress(null);
   setStatus('');
   setBusy(false);
-}
-
-function toMono(buffer) {
-  if (buffer.numberOfChannels === 1) return buffer.getChannelData(0);
-  const left = buffer.getChannelData(0);
-  const right = buffer.getChannelData(1);
-  const mono = new Float32Array(left.length);
-  for (let i = 0; i < left.length; i += 1) mono[i] = (left[i] + right[i]) / 2;
-  return mono;
-}
-
-/**
- * Decodes the file's audio at 16 kHz mono. Safari cannot decode QuickTime (.mov) containers,
- * so when the direct decode fails we pull the AAC track out of the MP4/MOV and decode that.
- */
-async function decodeAudio(file) {
-  const context = new AudioContext({ sampleRate: SAMPLE_RATE });
-  try {
-    let buffer;
-    try {
-      buffer = await context.decodeAudioData(await file.arrayBuffer());
-    } catch {
-      const aac = extractAacAsAdts(await file.arrayBuffer());
-      if (!aac) throw new Error('no-aac-track');
-      buffer = await context.decodeAudioData(aac.adts.buffer);
-    }
-    return { audio: toMono(buffer), duration: buffer.duration };
-  } catch {
-    throw new Error('Non riesco a leggere l’audio di questo file. Prova a esportarlo in MP4 oppure usa Chrome.');
-  } finally {
-    context.close().catch(() => undefined);
-  }
 }
 
 function getWorker() {
@@ -185,7 +144,7 @@ async function generate() {
   setProgress('indeterminate');
   setStatus('Leggo l’audio del video...');
   try {
-    const { audio, duration } = await decodeAudio(state.file);
+    const { audio, duration } = await decodeAudio(state.file, SAMPLE_RATE);
     if (duration > MAX_DURATION_S) throw new Error(`Il video dura ${formatClock(duration)}: il limite gratuito è ${MAX_DURATION_S / 60} minuti.`);
     const chunks = await transcribeInWorker(audio, windowCount(duration));
     const words = normalizeWords(chunks);

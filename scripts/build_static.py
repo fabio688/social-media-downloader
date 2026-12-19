@@ -18,6 +18,7 @@ PAGES = {
     "/": "index.html",
     "/downloader": "downloader.html",
     "/sottotitoli": "sottotitoli.html",
+    "/taglia-pause": "taglia-pause.html",
 }
 
 

@@ -2,32 +2,10 @@
 // frame and records canvas + original audio with MediaRecorder. Runs in real time.
 import { activeWordIndex, cueAt } from './cues.js';
 import { drawCaption, fontString, normalizeStyle } from './caption-style.js';
+import { pickRecorderFormat, scheduleFrame, waitFor } from '../shared/media.js';
 
-const MIME_CANDIDATES = [
-  { mime: 'video/mp4;codecs=avc1.640028,mp4a.40.2', extension: 'mp4' },
-  { mime: 'video/mp4', extension: 'mp4' },
-  { mime: 'video/webm;codecs=vp9,opus', extension: 'webm' },
-  { mime: 'video/webm', extension: 'webm' },
-];
 const FRAME_RATE = 30;
 const VIDEO_BITS_PER_SECOND = 8_000_000;
-
-export function pickRecorderFormat() {
-  if (typeof MediaRecorder === 'undefined') return null;
-  return MIME_CANDIDATES.find((candidate) => MediaRecorder.isTypeSupported(candidate.mime)) || null;
-}
-
-function waitFor(target, eventName) {
-  return new Promise((resolve, reject) => {
-    target.addEventListener(eventName, resolve, { once: true });
-    target.addEventListener('error', () => reject(new Error('Impossibile leggere il video.')), { once: true });
-  });
-}
-
-function scheduleFrame(video, callback) {
-  if (typeof video.requestVideoFrameCallback === 'function') video.requestVideoFrameCallback(callback);
-  else requestAnimationFrame(callback);
-}
 
 /**
  * @param {{file: File, cues: Array<{start:number,end:number,text:string}>, style?: object, onProgress?: (ratio:number)=>void}} options

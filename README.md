@@ -3,8 +3,9 @@
 Webapp Flask per estrarre immagini e video da contenuti pubblici di LinkedIn,
 Instagram e TikTok, incollando il link del contenuto. YouTube non è supportato (vedi sotto).
 
-Include anche un generatore gratuito di sottotitoli (`/sottotitoli`) che lavora interamente
-nel browser (vedi "Generatore di sottotitoli").
+Include anche due strumenti che lavorano interamente nel browser: un generatore gratuito di
+sottotitoli (`/sottotitoli`, vedi "Generatore di sottotitoli") e un taglia-pause che toglie
+silenzi e momenti morti dai video (`/taglia-pause`, vedi "Taglia pause").
 
 ## Avvio rapido
 
@@ -18,7 +19,8 @@ python app.py
 
 Poi apri http://localhost:5000 nel browser.
 
-Pagine: `/` elenca gli strumenti, `/downloader` è il downloader, `/sottotitoli` il generatore di sottotitoli.
+Pagine: `/` elenca gli strumenti, `/downloader` è il downloader, `/sottotitoli` il generatore di sottotitoli,
+`/taglia-pause` il taglia-pause. La barra di navigazione comune è `templates/_nav.html`.
 
 ## Come funziona
 
@@ -57,7 +59,7 @@ La pagina `/sottotitoli` trascrive un video caricato dall'utente senza inviarlo 
 
 - l'audio viene decodificato nel browser (Web Audio, 16 kHz mono) e passato a un Web Worker.
   Safari non decodifica i contenitori QuickTime (.mov, cioè ogni video iPhone): in quel caso
-  `static/sottotitoli/aac-extract.js` estrae la traccia AAC dal file e la passa come stream ADTS;
+  `static/shared/aac-extract.js` estrae la traccia AAC dal file e la passa come stream ADTS;
 - il worker usa [transformers.js](https://github.com/huggingface/transformers.js) 4.3.2 (da jsDelivr)
   con Whisper `onnx-community/whisper-base_timestamped` (Veloce) o
   `whisper-small_timestamped` (Precisa), su WebGPU se disponibile, altrimenti WASM.
@@ -77,9 +79,29 @@ La pagina `/sottotitoli` trascrive un video caricato dall'utente senza inviarlo 
 
 Il server serve solo file statici: nessun costo di elaborazione. Limiti: 20 minuti e 600 MB per file.
 
+## Taglia pause
+
+La pagina `/taglia-pause` toglie le pause dal parlato e restituisce un video compattato, sempre
+senza inviare il file al server:
+
+- l'audio viene decodificato nel browser (`static/shared/media.js`, con lo stesso ripiego AAC per
+  i .mov su Safari) e misurato a blocchi di 10 ms (`static/taglia-pause/silence.js`);
+- la soglia tra parlato e silenzio si calcola dal file stesso (35% della distanza tra rumore di
+  fondo e volume del parlato), quindi funziona sia in una stanza silenziosa sia con rumore
+  ambiente; se il volume non cambia mai (per esempio musica continua) non taglia nulla e lo dice;
+- l'utente sceglie quali pause tagliare (oltre 1 s, 0,5 s o 0,3 s) e quanto margine lasciare
+  intorno al parlato (0,25, 0,15 o 0,07 s); i rumori brevi dentro una pausa (click, respiri sotto
+  80 ms) contano come pausa. Il risultato si aggiorna subito: statistiche, timeline del volume con
+  le pause in rosso (cliccabile) e anteprima che salta le parti tagliate;
+- il video finale si crea come quello dei sottotitoli: canvas + MediaRecorder, riproducendo solo
+  le parti che restano e mettendo in pausa la registrazione durante ogni salto
+  (`static/taglia-pause/render.js`). Richiede circa la durata finale del video.
+
+Gli stili comuni ai due strumenti nel browser stanno in `static/css/workbench.css`.
+
 ## Hosting: Cloudflare Pages + Render
 
-- **Cloudflare Pages** serve le pagine (`/`, `/downloader`, `/sottotitoli`) come file statici:
+- **Cloudflare Pages** serve le pagine (`/`, `/downloader`, `/sottotitoli`, `/taglia-pause`) come file statici:
   sempre accese, senza attese, anche se Render è giù. Impostazioni del progetto Pages:
   comando di build `pip install -r requirements.txt && python scripts/build_static.py`,
   cartella di output `dist`, variabile `PYTHON_VERSION=3.13`. Lo script genera le pagine con

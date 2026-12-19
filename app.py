@@ -685,6 +685,12 @@ def subtitles():
     return render_template("sottotitoli.html")
 
 
+@app.route("/taglia-pause", methods=["GET"])
+def taglia_pause():
+    # Pause detection and the compacted export run entirely in the browser (static/taglia-pause/).
+    return render_template("taglia-pause.html")
+
+
 @app.route("/healthz", methods=["GET"])
 def healthz():
     # Pinged by .github/workflows/keep-alive.yml so the Render free instance does not spin down.

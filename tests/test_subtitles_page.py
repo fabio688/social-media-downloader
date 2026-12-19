@@ -28,7 +28,8 @@ def test_subtitles_page_loads_browser_only_tool(client):
     "/static/sottotitoli/worker.js",
     "/static/sottotitoli/cues.js",
     "/static/sottotitoli/burn.js",
-    "/static/sottotitoli/aac-extract.js",
+    "/static/shared/aac-extract.js",
+    "/static/shared/media.js",
     "/static/sottotitoli/caption-style.js",
     "/static/sottotitoli/preview-overlay.js",
     "/static/sottotitoli/style-panel.js",
@@ -65,6 +66,7 @@ def test_home_lists_every_tool(client):
     assert response.status_code == 200
     assert 'href="/downloader"' in html
     assert 'href="/sottotitoli"' in html
+    assert 'href="/taglia-pause"' in html
     assert "css/home.css" in html
 
 

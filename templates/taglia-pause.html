@@ -1,0 +1,84 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Taglia pause e silenzi dai video, gratis · Antea Tools</title>
+<meta name="description" content="Togli in automatico le pause e i momenti morti dai tuoi video: il parlato resta, i silenzi spariscono. Gratis, direttamente nel browser, senza caricare il video su server.">
+<meta name="theme-color" content="#f5f7fa">
+<link rel="canonical" href="https://tools.antea.ai/taglia-pause">
+<link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='favicon.svg') }}">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="{{ url_for('static', filename='css/tools.css') }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='css/workbench.css') }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='css/taglia-pause.css') }}">
+</head>
+<body>
+<a class="skip-link" href="#videoFile">Vai alla scelta del video</a>
+<div class="shell">
+<header class="site-header">
+  <a class="brand" href="/"><img src="{{ url_for('static', filename='favicon.svg') }}" alt="" width="34" height="34">Antea Tools</a>
+  {% with current = 'taglia-pause' %}{% include '_nav.html' %}{% endwith %}
+</header>
+<main>
+  <p class="eyebrow">Taglia pause gratis</p>
+  <h1>Via pause e momenti morti dai tuoi video.</h1>
+  <p class="intro">Carica un video: troviamo i silenzi tra una frase e l’altra e li togliamo, nel tuo browser e senza inviarlo a nessun server. Ottieni un video più ritmato, pronto per reel e post.</p>
+
+  <section class="workbench" aria-label="Taglia le pause">
+    <input type="file" id="videoFile" class="file-input" accept="video/*">
+    <label class="dropzone" for="videoFile" id="dropzone">
+      <span class="dropzone-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16V4m0 0-5 5m5-5 5 5M5 20h14"/></svg></span>
+      <span class="dropzone-text" id="dropzoneText"><strong>Scegli un video</strong> o trascinalo qui</span>
+      <small id="dropzoneHint">MP4, MOV o WebM · fino a 20 minuti</small>
+    </label>
+
+    <div class="options options-two">
+      <label class="option">Pause da tagliare
+        <select id="pauses"></select>
+      </label>
+      <label class="option">Margine intorno al parlato
+        <select id="margin"></select>
+      </label>
+    </div>
+    <p class="note">Il margine lascia un attimo di respiro prima e dopo ogni frase, così le parole non vengono troncate. Puoi cambiare le impostazioni anche dopo: l’anteprima si aggiorna subito.</p>
+
+    <div class="progress" id="progress" hidden><div class="progress-bar" id="progressBar"></div></div>
+    <div id="status" class="status" role="status" aria-live="polite"></div>
+  </section>
+
+  <section class="editor" id="editor" aria-label="Pause trovate" hidden>
+    <div class="preview">
+      <video id="preview" controls playsinline preload="metadata"></video>
+    </div>
+    <div class="result">
+      <h2>Risultato</h2>
+      <dl class="stats">
+        <div><dt>Video originale</dt><dd id="statOriginal">0:00</dd></div>
+        <div class="is-highlight"><dt>Senza pause</dt><dd id="statCompacted">0:00</dd></div>
+        <div><dt>Tempo risparmiato</dt><dd id="statSaved">0 s</dd></div>
+        <div><dt>Pause tagliate</dt><dd id="statCuts">0</dd></div>
+      </dl>
+      <label class="check"><input type="checkbox" id="skipPauses" checked> Anteprima senza pause</label>
+      <p class="legend"><span class="legend-kept"></span>Parti che restano <span class="legend-cut"></span>Pause tagliate</p>
+    </div>
+    <canvas class="timeline" id="timeline" role="img" aria-label="Andamento del volume del video: in rosso le pause che verranno tagliate. Tocca per spostarti nel video."></canvas>
+    <div class="actions">
+      <button type="button" class="primary" id="exportBtn" disabled>Scarica video senza pause</button>
+    </div>
+    <p class="note">Il video si crea riproducendo solo le parti che restano: richiede circa quanto la durata finale. Tieni la pagina aperta e in primo piano.</p>
+  </section>
+
+  <ol class="steps" aria-label="Come funziona">
+    <li>Scegli il video</li>
+    <li>Controlla le pause trovate</li>
+    <li>Scarica il video compattato</li>
+  </ol>
+</main>
+<footer class="site-footer">Elaborazione nel tuo browser: il video non viene caricato sui nostri server.</footer>
+</div>
+<script type="module" src="{{ url_for('static', filename='taglia-pause/app.js') }}"></script>
+</body>
+</html>
