@@ -1,16 +1,60 @@
-// Builds the compacted video in the browser: plays only the parts to keep into a canvas and
-// records canvas + original audio with MediaRecorder. Runs in real time over the kept length.
+// Builds the compacted video in the browser and records it with MediaRecorder, in real time over
+// the kept length.
 //
-// Two hidden players take turns: while one plays a part, the other already waits on the start
-// of the next one, so each jump is instant and the recorder never has to pause. (Pausing the
-// recorder across a seek would be simpler, but Safari keeps recording the frozen frame.)
-import { pickRecorderFormat, scheduleFrame, waitFor } from '../shared/media.js';
-import { totalLength } from './silence.js';
+// The sound leads: it is decoded beforehand and every part is scheduled to the sample, so the
+// speech has no gaps. The pictures follow: two hidden, muted players take turns drawing on a
+// canvas, and while one plays a part the other waits on the start of the next. (Recording the
+// sound of the players themselves leaves 0.8 seconds of silence at every cut in Safari, which is
+// how long a player with sound takes to start there. A muted one takes 0.05.)
+import { decodeAudioBuffer, pickRecorderFormat, waitFor } from '../shared/media.js';
 
 const FRAME_RATE = 30;
 const VIDEO_BITS_PER_SECOND = 8_000_000;
-// A frame starting this close to the end of a part already belongs to the cut that follows.
-const END_TOLERANCE_S = 0.5 / FRAME_RATE;
+// Phones film in 4K, which is more than the recorder's H.264 level allows and more than a phone
+// can draw and encode in real time.
+const MAX_LONG_SIDE = 1920;
+// A muted player needs about this long to start moving.
+const PLAYER_START_S = 0.05;
+// Time between the order to start and the first sound, so nothing is scheduled in the past.
+const LEAD_S = 0.05;
+// Fades at each cut, too short to hear, that avoid clicks.
+const FADE_S = 0.005;
+// A player this far from the sound speeds up or slows down until it is back in step.
+const MAX_DRIFT_S = 0.06;
+const MIN_RATE = 0.75;
+const MAX_RATE = 1.5;
+
+/** Where each kept part lands in the exported video: it plays from `from` to `to`. */
+export function layoutParts(keeps) {
+  let cursor = 0;
+  return keeps.map(({ start, end }) => {
+    const from = cursor;
+    cursor += end - start;
+    return { start, end, from, to: cursor };
+  });
+}
+
+/** Speed that brings a player back in step: `drift` is how far ahead of the sound it is. */
+export function catchUpRate(drift) {
+  if (Math.abs(drift) <= MAX_DRIFT_S) return 1;
+  return Math.min(MAX_RATE, Math.max(MIN_RATE, 1 - drift));
+}
+
+/** The size of the exported video: the original one, scaled down when it is larger than Full HD. */
+export function outputSize(width, height, maxLongSide = MAX_LONG_SIDE) {
+  const scale = Math.min(1, maxLongSide / Math.max(width, height, 1));
+  // H.264 needs even sides.
+  const even = (side) => Math.round((side * scale) / 2) * 2;
+  return scale === 1 ? { width, height } : { width: even(width), height: even(height) };
+}
+
+function createHiddenPlayer(sourceUrl) {
+  const video = Object.assign(document.createElement('video'), { src: sourceUrl, muted: true, playsInline: true, preload: 'auto' });
+  video.setAttribute('aria-hidden', 'true');
+  video.style.cssText = 'position:fixed;left:0;top:0;width:2px;height:2px;opacity:0;pointer-events:none';
+  document.body.append(video);
+  return video;
+}
 
 async function seekTo(video, time) {
   const seeked = waitFor(video, 'seeked');
@@ -18,82 +62,83 @@ async function seekTo(video, time) {
   await seeked;
 }
 
-function createHiddenPlayer(sourceUrl) {
-  const video = Object.assign(document.createElement('video'), { src: sourceUrl, playsInline: true, preload: 'auto' });
-  video.setAttribute('aria-hidden', 'true');
-  video.style.cssText = 'position:fixed;left:0;top:0;width:2px;height:2px;opacity:0;pointer-events:none';
-  document.body.append(video);
-  return video;
+/** Queues the sound of every part, one right after the other, from `startAt` on. */
+function scheduleSound({ context, destination, buffer, offset, parts, startAt }) {
+  for (const part of parts) {
+    const length = part.to - part.from;
+    const at = startAt + part.from;
+    const from = part.start + offset;
+    // The file's sound can start after its pictures: then the part opens with silence.
+    const late = Math.max(0, -from);
+    if (late >= length || from >= buffer.duration) continue;
+    const fade = Math.min(FADE_S, length / 2);
+    const gain = new GainNode(context, { gain: 0 });
+    gain.gain.setValueAtTime(0, at);
+    gain.gain.linearRampToValueAtTime(1, at + fade);
+    gain.gain.setValueAtTime(1, at + length - fade);
+    gain.gain.linearRampToValueAtTime(0, at + length);
+    const source = new AudioBufferSourceNode(context, { buffer });
+    source.connect(gain).connect(destination);
+    source.start(at + late, Math.max(0, from), length - late);
+  }
 }
 
-/**
- * Plays the parts one after another into `paint`, alternating the two players.
- * Starts `recorder` on the first frame and resolves when the last part has played.
- */
-function playParts({ players, recorder, keeps, paint, onProgress }) {
-  const total = totalLength(keeps);
+/** Draws the part being heard until the last one ends. `clock` gives the seconds since the start. */
+function followSound({ players, parts, clock, paint, onProgress }) {
+  const total = parts[parts.length - 1].to;
   const playerFor = (part) => players[part % 2];
-  // ready[i % 2]: the seek that puts playerFor(i) on the start of part i.
-  const ready = [seekTo(players[0], keeps[0].start), keeps.length > 1 ? seekTo(players[1], keeps[1].start) : Promise.resolve()];
+  // Index of the part each player has been sent to, once it is really there.
+  const ready = players.map((_, i) => i);
+  const prepare = (index) => {
+    ready[index % 2] = -1;
+    seekTo(playerFor(index), parts[index].start).then(() => { ready[index % 2] = index; }).catch(() => undefined);
+  };
   let index = 0;
-  let finishedSeconds = 0;
-  let switching = false;
-  let settled = false;
+  let started = -1;
 
   return new Promise((resolve, reject) => {
+    const onHidden = () => {
+      if (document.hidden) settle(new Error('La creazione del video si è interrotta perché la pagina è finita in secondo piano. Riprova tenendola aperta.'));
+    };
     const settle = (error) => {
-      if (settled) return;
-      settled = true;
+      document.removeEventListener('visibilitychange', onHidden);
       players.forEach((player) => player.pause());
       if (error) reject(error);
       else resolve();
     };
+    const start = (part) => {
+      started = part;
+      playerFor(part).playbackRate = 1;
+      playerFor(part).play().catch(() => undefined);
+    };
 
-    async function startPart() {
-      const player = playerFor(index);
-      await ready[index % 2];
-      paint(player);
-      await player.play();
-      switching = false;
-      scheduleFrame(player, (_now, metadata) => onFrame(player, metadata));
-    }
-
-    async function nextPart() {
-      if (switching || settled) return;
-      switching = true;
-      const finished = playerFor(index);
-      finished.pause();
-      finishedSeconds += keeps[index].end - keeps[index].start;
-      index += 1;
-      if (index >= keeps.length) {
+    function draw() {
+      if (document.hidden) return;
+      const time = clock();
+      if (time >= total) {
         settle();
         return;
       }
-      // The player that just finished gets ready for the part after this one.
-      if (index + 1 < keeps.length) ready[(index + 1) % 2] = seekTo(finished, keeps[index + 1].start);
-      await startPart();
-    }
-
-    function onFrame(player, metadata) {
-      if (settled || switching || player !== playerFor(index)) return;
-      const time = metadata?.mediaTime ?? player.currentTime;
-      if (time >= keeps[index].end - END_TOLERANCE_S) {
-        nextPart().catch(settle);
-        return;
+      while (time >= parts[index].to) {
+        playerFor(index).pause();
+        index += 1;
+        // The player that just finished gets ready for the part after this one.
+        if (index + 1 < parts.length) prepare(index + 1);
       }
-      // Start recording on the first real frame, so the file does not open on a frozen image.
-      if (recorder.state === 'inactive') recorder.start(1000);
-      paint(player);
-      onProgress?.(Math.min(1, (finishedSeconds + Math.max(0, time - keeps[index].start)) / total));
-      scheduleFrame(player, (_now, next) => onFrame(player, next));
+      const upcoming = index + 1 < parts.length && parts[index].to - time <= PLAYER_START_S ? index + 1 : index;
+      if (started < upcoming && ready[upcoming % 2] === upcoming) start(upcoming);
+      if (ready[index % 2] === index) {
+        const player = playerFor(index);
+        const rate = catchUpRate(player.currentTime - (parts[index].start + time - parts[index].from));
+        if (Math.abs(player.playbackRate - rate) > 0.05 || (rate === 1 && player.playbackRate !== 1)) player.playbackRate = rate;
+        paint(player);
+      }
+      onProgress?.(Math.max(0, time) / total);
+      requestAnimationFrame(draw);
     }
 
-    // A part that runs to the end of the file gets no further frame callback, only "ended".
-    players.forEach((player) => player.addEventListener('ended', () => {
-      if (player === playerFor(index)) nextPart().catch(settle);
-    }));
-    switching = true;
-    startPart().catch(settle);
+    document.addEventListener('visibilitychange', onHidden);
+    draw();
   });
 }
 
@@ -107,37 +152,43 @@ export async function renderCompactedVideo({ file, keeps, onProgress }) {
   if (!keeps.length) throw new Error('Con queste impostazioni non resta niente da esportare.');
 
   // Everything up to the first await runs inside the user's click, so browsers that require a
-  // gesture (Safari) allow audio playback and the AudioContext starts in the "running" state.
+  // gesture (Safari) let the AudioContext run and the players start later on their own.
   const sourceUrl = URL.createObjectURL(file);
   const players = [createHiddenPlayer(sourceUrl), createHiddenPlayer(sourceUrl)];
-  const audioContext = new AudioContext();
+  const context = new AudioContext();
+  const running = context.resume();
   const unlocked = players.map((player) => player.play().then(() => player.pause()).catch(() => undefined));
   let stream = null;
   try {
-    await Promise.all(players.map((player) => waitFor(player, 'loadedmetadata')));
-    await Promise.all(unlocked);
+    await Promise.all(players.map((player) => (player.readyState ? undefined : waitFor(player, 'loadedmetadata'))));
+    await Promise.all([running, ...unlocked]);
     const [first] = players;
-    const canvas = Object.assign(document.createElement('canvas'), { width: first.videoWidth, height: first.videoHeight });
+    const canvas = Object.assign(document.createElement('canvas'), outputSize(first.videoWidth, first.videoHeight));
     if (!canvas.width || !canvas.height) throw new Error('Il file non contiene una traccia video.');
     const ctx = canvas.getContext('2d');
     const paint = (player) => ctx.drawImage(player, 0, 0, canvas.width, canvas.height);
-    stream = canvas.captureStream(FRAME_RATE);
-    const destination = audioContext.createMediaStreamDestination();
-    players.forEach((player) => audioContext.createMediaElementSource(player).connect(destination));
-    destination.stream.getAudioTracks().forEach((track) => stream.addTrack(track));
 
+    const { buffer, offset } = await decodeAudioBuffer(context, file);
+    const parts = layoutParts(keeps);
+    await Promise.all(parts.slice(0, 2).map((part, i) => seekTo(players[i], part.start)));
+    paint(first);
+
+    stream = canvas.captureStream(FRAME_RATE);
+    const destination = context.createMediaStreamDestination();
+    destination.stream.getAudioTracks().forEach((track) => stream.addTrack(track));
     const recorder = new MediaRecorder(stream, { mimeType: format.mime, videoBitsPerSecond: VIDEO_BITS_PER_SECOND });
-    const parts = [];
-    recorder.addEventListener('dataavailable', (event) => { if (event.data.size) parts.push(event.data); });
+    const chunks = [];
+    recorder.addEventListener('dataavailable', (event) => { if (event.data.size) chunks.push(event.data); });
     const stopped = waitFor(recorder, 'stop');
 
-    await audioContext.resume();
-    await playParts({ players, recorder, keeps, paint, onProgress });
-    if (recorder.state === 'inactive') throw new Error('Non sono riuscito a riprodurre il video.');
+    recorder.start(1000);
+    const startAt = context.currentTime + LEAD_S;
+    scheduleSound({ context, destination, buffer, offset, parts, startAt });
+    await followSound({ players, parts, clock: () => context.currentTime - startAt, paint, onProgress });
     recorder.stop();
     await stopped;
     onProgress?.(1);
-    return { blob: new Blob(parts, { type: format.mime.split(';')[0] }), extension: format.extension };
+    return { blob: new Blob(chunks, { type: format.mime.split(';')[0] }), extension: format.extension };
   } finally {
     stream?.getTracks().forEach((track) => track.stop());
     players.forEach((player) => {
@@ -145,6 +196,6 @@ export async function renderCompactedVideo({ file, keeps, onProgress }) {
       player.remove();
     });
     URL.revokeObjectURL(sourceUrl);
-    audioContext.close().catch(() => undefined);
+    context.close().catch(() => undefined);
   }
 }

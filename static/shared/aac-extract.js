@@ -5,6 +5,7 @@
 
 const ADTS_HEADER_BYTES = 7;
 const AAC_LC = 2;
+const SAMPLES_PER_FRAME = 1024;
 const SAMPLE_RATES = [96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350];
 
 function fourcc(view, offset) {
@@ -133,7 +134,35 @@ function adtsHeader(config, frameLength) {
   ];
 }
 
-function findAacTrack(view, trak) {
+/**
+ * Seconds of the track that come before the start of the video: encoders put a little silence in
+ * front of the audio and tell players, in the edit list, to skip it. Negative when the audio
+ * starts later than the video.
+ */
+function readLeadIn(view, trak, mdia, movieTimescale) {
+  const elst = descend(view, trak, ['edts', 'elst']);
+  const mdhd = child(view, mdia, 'mdhd');
+  if (!elst || !mdhd) return 0;
+  const isLong = view.getUint8(elst.start) === 1;
+  const timescale = view.getUint32(mdhd.start + (view.getUint8(mdhd.start) === 1 ? 20 : 12));
+  const entryBytes = isLong ? 20 : 12;
+  let delay = 0;
+  for (let i = 0; i < view.getUint32(elst.start + 4); i += 1) {
+    const entry = elst.start + 8 + i * entryBytes;
+    const duration = isLong ? Number(view.getBigUint64(entry)) : view.getUint32(entry);
+    const mediaTime = isLong ? Number(view.getBigInt64(entry + 8)) : view.getInt32(entry + 4);
+    if (mediaTime >= 0) return timescale ? mediaTime / timescale - delay : 0;
+    delay += movieTimescale ? duration / movieTimescale : 0;
+  }
+  return 0;
+}
+
+function readMovieTimescale(view, moov) {
+  const mvhd = child(view, moov, 'mvhd');
+  return mvhd ? view.getUint32(mvhd.start + (view.getUint8(mvhd.start) === 1 ? 20 : 12)) : 0;
+}
+
+function findAacTrack(view, trak, movieTimescale) {
   const mdia = child(view, trak, 'mdia');
   const hdlr = mdia && child(view, mdia, 'hdlr');
   if (!hdlr || fourcc(view, hdlr.start + 8) !== 'soun') return null;
@@ -145,28 +174,71 @@ function findAacTrack(view, trak) {
   const config = findAudioConfig(view, entry.start, entry.end);
   if (!config || config.frequencyIndex >= SAMPLE_RATES.length || !config.channelConfig) return null;
   const table = readSampleTable(view, stbl);
-  return table && table.sizes.length ? { config, table } : null;
+  return table && table.sizes.length ? { config, table, leadIn: readLeadIn(view, trak, mdia, movieTimescale) } : null;
+}
+
+/** Finds the "moov" box (the index of the file) reading only the box headers along the way. */
+async function readMoov(file) {
+  let offset = 0;
+  while (offset + 8 <= file.size) {
+    const header = new DataView(await file.slice(offset, offset + 16).arrayBuffer());
+    let size = header.getUint32(0);
+    if (size === 1 && header.byteLength >= 16) size = Number(header.getBigUint64(8));
+    else if (size === 0) size = file.size - offset;
+    if (size < 8 || offset + size > file.size) return null;
+    if (fourcc(header, 4) === 'moov') return new DataView(await file.slice(offset, offset + size).arrayBuffer());
+    offset += size;
+  }
+  return null;
+}
+
+/** Joins samples stored one after the other, so each stretch of audio is a single read. */
+function contiguousRuns(ranges) {
+  const runs = [];
+  for (const range of ranges) {
+    const last = runs[runs.length - 1];
+    if (last && last.offset + last.size === range.offset) {
+      last.size += range.size;
+      last.samples.push(range.size);
+    } else {
+      runs.push({ offset: range.offset, size: range.size, samples: [range.size] });
+    }
+  }
+  return runs;
 }
 
 /**
- * @param {ArrayBuffer} buffer the whole MP4/MOV file
- * @returns {{adts: Uint8Array, sampleRate: number, channels: number} | null} null when no AAC track exists
+ * Reads only the file's index and its audio, never the pictures: a phone video of hundreds of MB
+ * has a few MB of audio, and loading it whole can get the page killed.
+ * @param {Blob} file an MP4/MOV file
+ * @returns {Promise<{adts: Uint8Array, sampleRate: number, channels: number, duration: number, leadIn: number} | null>}
+ *   `duration`: seconds of audio in the stream; `leadIn`: how many of them come before the video
+ *   starts. Null when no AAC track exists
  */
-export function extractAacAsAdts(buffer) {
-  const view = new DataView(buffer);
-  const moov = readBoxes(view, 0, view.byteLength).find((box) => box.type === 'moov');
+export async function extractAacAsAdts(file) {
+  const view = await readMoov(file);
+  if (!view) return null;
+  const [moov] = readBoxes(view, 0, view.byteLength);
   if (!moov) return null;
-  const track = readBoxes(view, moov.start, moov.end).filter((box) => box.type === 'trak').map((trak) => findAacTrack(view, trak)).find(Boolean);
+  const movieTimescale = readMovieTimescale(view, moov);
+  const track = readBoxes(view, moov.start, moov.end).filter((box) => box.type === 'trak')
+    .map((trak) => findAacTrack(view, trak, movieTimescale)).find(Boolean);
   if (!track) return null;
-  const ranges = sampleRanges(track.table).filter(({ offset, size }) => offset + size <= view.byteLength);
-  const total = ranges.reduce((sum, { size }) => sum + size + ADTS_HEADER_BYTES, 0);
-  const adts = new Uint8Array(total);
-  const source = new Uint8Array(buffer);
+  const ranges = sampleRanges(track.table).filter(({ offset, size }) => offset + size <= file.size);
+  const adts = new Uint8Array(ranges.reduce((sum, { size }) => sum + size + ADTS_HEADER_BYTES, 0));
   let cursor = 0;
-  for (const { offset, size } of ranges) {
-    adts.set(adtsHeader(track.config, size), cursor);
-    adts.set(source.subarray(offset, offset + size), cursor + ADTS_HEADER_BYTES);
-    cursor += size + ADTS_HEADER_BYTES;
+  for (const run of contiguousRuns(ranges)) {
+    const source = new Uint8Array(await file.slice(run.offset, run.offset + run.size).arrayBuffer());
+    let position = 0;
+    for (const size of run.samples) {
+      adts.set(adtsHeader(track.config, size), cursor);
+      adts.set(source.subarray(position, position + size), cursor + ADTS_HEADER_BYTES);
+      position += size;
+      cursor += size + ADTS_HEADER_BYTES;
+    }
   }
-  return { adts, sampleRate: SAMPLE_RATES[track.config.frequencyIndex], channels: track.config.channelConfig };
+  const sampleRate = SAMPLE_RATES[track.config.frequencyIndex];
+  return {
+    adts, sampleRate, channels: track.config.channelConfig, duration: (ranges.length * SAMPLES_PER_FRAME) / sampleRate, leadIn: track.leadIn,
+  };
 }

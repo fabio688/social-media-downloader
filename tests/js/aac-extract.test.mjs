@@ -5,21 +5,20 @@ import { readFileSync } from 'node:fs';
 import { extractAacAsAdts } from '../../static/shared/aac-extract.js';
 
 const fixture = (name) => {
-  const bytes = readFileSync(new URL(`./fixtures/${name}`, import.meta.url));
-  return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+  return new Blob([readFileSync(new URL(`./fixtures/${name}`, import.meta.url))]);
 };
 
-test('extracts the AAC track from a MOV whose first audio track is not AAC (like iPhone apac)', () => {
-  const result = extractAacAsAdts(fixture('alac-then-aac.mov'));
+test('extracts the AAC track from a MOV whose first audio track is not AAC (like iPhone apac)', async () => {
+  const result = await extractAacAsAdts(fixture('alac-then-aac.mov'));
   assert.ok(result);
   assert.equal(result.sampleRate, 48000);
   assert.equal(result.channels, 2);
-  const expected = new Uint8Array(fixture('alac-then-aac.expected.aac'));
+  const expected = new Uint8Array(await fixture('alac-then-aac.expected.aac').arrayBuffer());
   assert.deepEqual(result.adts, expected); // byte-identical to `ffmpeg -c:a copy -f adts`
 });
 
-test('every ADTS frame starts with a sync word and declares its own length', () => {
-  const { adts } = extractAacAsAdts(fixture('alac-then-aac.mov'));
+test('every ADTS frame starts with a sync word and declares its own length', async () => {
+  const { adts } = await extractAacAsAdts(fixture('alac-then-aac.mov'));
   let offset = 0;
   let frames = 0;
   while (offset < adts.length) {
@@ -34,7 +33,16 @@ test('every ADTS frame starts with a sync word and declares its own length', () 
   assert.ok(frames > 40);
 });
 
-test('returns null for data that is not an MP4/MOV file', () => {
-  assert.equal(extractAacAsAdts(new TextEncoder().encode('not a video at all').buffer), null);
-  assert.equal(extractAacAsAdts(new ArrayBuffer(0)), null);
+test('returns null for data that is not an MP4/MOV file', async () => {
+  assert.equal(await extractAacAsAdts(new Blob(['not a video at all'])), null);
+  assert.equal(await extractAacAsAdts(new Blob([])), null);
+});
+
+test('reads the index and the audio, not the pictures', async () => {
+  const blob = fixture('alac-then-aac.mov');
+  let read = 0;
+  const spy = { size: blob.size, slice: (from, to) => { read += Math.min(to, blob.size) - from; return blob.slice(from, to); } };
+  const { adts } = await extractAacAsAdts(spy);
+  assert.ok(read < blob.size, `${read} of ${blob.size} bytes`);
+  assert.deepEqual(adts, (await extractAacAsAdts(blob)).adts);
 });

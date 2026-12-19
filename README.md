@@ -5,7 +5,7 @@ Instagram e TikTok, incollando il link del contenuto. YouTube non è supportato 
 
 Include anche due strumenti che lavorano interamente nel browser: un generatore gratuito di
 sottotitoli (`/sottotitoli`, vedi "Generatore di sottotitoli") e un taglia-pause che toglie
-silenzi e momenti morti dai video (`/taglia-pause`, vedi "Taglia pause").
+silenzi, «ehm», rumori e momenti senza parole dai video (`/taglia-pause`, vedi "Taglia pause").
 
 ## Avvio rapido
 
@@ -82,31 +82,56 @@ Il server serve solo file statici: nessun costo di elaborazione. Limiti: 20 minu
 
 ## Taglia pause
 
-La pagina `/taglia-pause` toglie dal parlato le pause e le esitazioni («ehm», «uhm») e restituisce
-un video compattato, sempre senza inviare il file al server:
+La pagina `/taglia-pause` toglie le pause e tutti i momenti in cui nessuno dice parole di senso
+compiuto («ehm», risate, rumori, false partenze) e restituisce un video compattato, sempre senza inviare il file al server:
 
 - l'audio viene decodificato nel browser (`static/shared/media.js`, con lo stesso ripiego AAC per
   i .mov su Safari) e misurato a blocchi di 10 ms (`static/taglia-pause/silence.js`);
 - la soglia tra parlato e silenzio si calcola dal file stesso (35% della distanza tra rumore di
   fondo e volume del parlato), quindi funziona sia in una stanza silenziosa sia con rumore
-  ambiente; se il volume non cambia mai (per esempio musica continua) non taglia nulla e lo dice;
+  ambiente; se il volume non cambia mai (per esempio musica continua) le pause non si trovano, ma
+  i momenti senza parole sì;
 - l'utente sceglie quali pause tagliare (oltre 1 s, 0,5 s o 0,3 s) e quanto margine lasciare
   intorno al parlato (0,25, 0,15 o 0,07 s); i rumori brevi dentro una pausa (click, respiri sotto
   80 ms) contano come pausa. Il risultato si aggiorna subito: statistiche, timeline del volume con
   le pause in rosso (cliccabile) e anteprima che salta le parti tagliate;
-- le esitazioni non sono silenzi, quindi servono le parole: subito dopo le pause la pagina
+- esitazioni e rumori non sono silenzi, quindi servono le parole: subito dopo le pause la pagina
   trascrive l'audio in italiano con lo stesso Whisper dei sottotitoli (modello Veloce), ma con un
   prompt che contiene già delle esitazioni (`HESITATION_PROMPT`). Senza prompt Whisper le scrive
   come parole vere («è», «un») o le omette; con il prompt scrive «ehm», «uhm», «mmm», «eh».
   `static/taglia-pause/fillers.js` taglia questi suoni e le ripetizioni della stessa vocale
   («e e e»; una «e» o «e è» restano, perché sono parole). Ogni taglio finisce nel punto più
   silenzioso tra la parola e l'esitazione, per non lasciare l'attacco dell'«ehm». Se il modello
-  si inceppa e ripete lo stesso token 5 o più volte, in quel tratto non taglia esitazioni.
-  Le esitazioni sono in arancione sulla timeline; l'opzione si può spegnere;
+  si inceppa e ripete le stesse 1-3 parole 5 o più volte, in quel tratto non taglia niente.
+  Taglia anche le false partenze: una parola troncata («mon- montaggio») o parole grammaticali
+  ripetute («il il», «che il che il»); «molto molto» o «no no» restano;
+- ogni tratto con del suono ma senza parole vere si taglia (`static/taglia-pause/speech.js`):
+  `[Musica]`, `(risate)` e simili non sono parole. Whisper però salta a volte intere frasi dopo un
+  rumore, quindi prima di tagliare ogni tratto sospetto (almeno 0,5 s di suono) viene riascoltato
+  da solo e, se è lungo, a metà sempre più piccole (`static/taglia-pause/recheck.js`). I bordi del
+  taglio si agganciano a dove la voce inizia o finisce davvero, perché i tempi del modello
+  sbagliano anche di 0,3 s. Questi tagli sono in arancione sulla timeline; l'opzione si può spegnere;
 - il video finale si crea come quello dei sottotitoli: canvas + MediaRecorder, riproducendo solo
   le parti che restano con due lettori nascosti che si alternano (mentre uno suona, l'altro è già
   posizionato sulla parte successiva), così i salti sono istantanei e la registrazione non si
-  ferma mai (`static/taglia-pause/render.js`). Richiede circa la durata finale del video.
+  ferma mai (`static/taglia-pause/render.js`). Richiede circa la durata finale del video. I video
+  4K escono in Full HD.
+
+### Telefoni
+
+iOS chiude una pagina che supera circa 2 GB di memoria e la ricarica senza errori. Per questo su
+telefoni e tablet (`static/shared/device.js`):
+
+- il riconoscimento vocale usa la versione semplice di ONNX Runtime: quella standard («asyncify»)
+  fa consumare molta memoria al compilatore di Safari
+  ([onnxruntime#26827](https://github.com/microsoft/onnxruntime/issues/26827));
+- l'audio si trascrive a pezzi di 20 s e il worker si sostituisce ogni 40 s di audio, perché la
+  memoria torna libera solo quando il worker finisce;
+- dal file si legge solo la traccia audio, mai tutto il video;
+- se la pagina si è chiusa durante l'ascolto, al ritorno lo spiega e spegne l'opzione
+  (`static/taglia-pause/crash-guard.js`);
+- il video finito si salva con un tocco dedicato: dal menu di condivisione o, oltre 80 MB, come
+  download, perché Safari non legge dalla memoria un video così grande in un colpo solo.
 
 Gli stili comuni ai due strumenti nel browser stanno in `static/css/workbench.css`.
 

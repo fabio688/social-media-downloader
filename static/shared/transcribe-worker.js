@@ -1,12 +1,16 @@
-// Module worker: runs Whisper in the browser with transformers.js. Audio never leaves the device.
-import { pipeline, WhisperTextStreamer } from 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.2/dist/transformers.min.js';
+// Module worker: runs Whisper in the browser with transformers.js, one window of at most 30
+// seconds per message (see transcriber.js). Audio never leaves the device.
+import { env, pipeline, WhisperTextStreamer } from 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.2/dist/transformers.min.js';
 
 const MODELS = Object.freeze({
   fast: 'onnx-community/whisper-base_timestamped',
   accurate: 'onnx-community/whisper-small_timestamped',
 });
-const CHUNK_LENGTH_S = 30;
-const STRIDE_LENGTH_S = 5;
+const SAMPLE_RATE = 16000;
+// Fast speech stays under 12 tokens a second: the cap only stops a model stuck in a loop.
+const TOKENS_PER_SECOND = 12;
+const EXTRA_TOKENS = 24;
+const MAX_TOKENS = 400;
 
 let loaded = { key: '', transcriber: null };
 
@@ -27,7 +31,17 @@ function dtypeFor(quality, device) {
   return { encoder_model: quality === 'fast' ? 'fp32' : 'q8', decoder_model_merged: 'q8' };
 }
 
-async function loadTranscriber(quality, device) {
+/**
+ * The default ONNX Runtime build ("asyncify") makes Safari's compiler eat memory until iOS kills
+ * the page (onnxruntime#26827, WebKit bug 304810). The plain build has no GPU support but does
+ * not have that problem. Must run before the first model is loaded.
+ */
+function usePlainRuntime() {
+  const prefix = `https://cdn.jsdelivr.net/npm/onnxruntime-web@${env.backends.onnx.versions.web}/dist/ort-wasm-simd-threaded`;
+  env.backends.onnx.wasm.wasmPaths = { mjs: `${prefix}.mjs`, wasm: `${prefix}.wasm` };
+}
+
+async function loadTranscriber(quality, device, lowMemory) {
   const key = `${quality}:${device}`;
   if (loaded.key === key) return loaded.transcriber;
   if (loaded.transcriber) await loaded.transcriber.dispose?.();
@@ -36,6 +50,7 @@ async function loadTranscriber(quality, device) {
   const transcriber = await pipeline('automatic-speech-recognition', MODELS[quality], {
     device,
     dtype: dtypeFor(quality, device),
+    session_options: lowMemory ? { enableCpuMemArena: false, enableMemPattern: false } : {},
     progress_callback: (info) => {
       if (info.status === 'progress_total') post({ type: 'download', progress: info.progress, loaded: info.loaded, total: info.total });
     },
@@ -69,41 +84,36 @@ function decodingOptions(tokenizer, language, prompt) {
   return { language: language === 'auto' ? null : language, task: 'transcribe' };
 }
 
-async function run(transcriber, { audio, language, prompt, totalWindows }) {
-  let doneWindows = 0;
+async function run(transcriber, { audio, language, prompt }) {
   let partial = '';
   const streamer = new WhisperTextStreamer(transcriber.tokenizer, {
     skip_prompt: true,
     callback_function: (text) => {
-      partial = `${partial}${text}`.slice(-400);
+      partial += text;
       post({ type: 'partial', text: partial });
-    },
-    on_finalize: () => {
-      doneWindows += 1;
-      post({ type: 'progress', done: Math.min(doneWindows, totalWindows), total: totalWindows });
     },
   });
   return transcriber(audio, {
     ...decodingOptions(transcriber.tokenizer, language, prompt),
     return_timestamps: 'word',
-    chunk_length_s: CHUNK_LENGTH_S,
-    stride_length_s: STRIDE_LENGTH_S,
+    max_new_tokens: Math.min(MAX_TOKENS, EXTRA_TOKENS + Math.ceil((audio.length / SAMPLE_RATE) * TOKENS_PER_SECOND)),
     streamer,
   });
 }
 
 async function transcribe(request) {
-  const { quality } = request;
-  const preferred = (await hasWebGPU()) ? 'webgpu' : 'wasm';
+  const { quality, lowMemory } = request;
+  if (lowMemory) usePlainRuntime();
+  const preferred = !lowMemory && (await hasWebGPU()) ? 'webgpu' : 'wasm';
   try {
-    const transcriber = await loadTranscriber(quality, preferred);
+    const transcriber = await loadTranscriber(quality, preferred, lowMemory);
     post({ type: 'transcribing', device: preferred });
     return await run(transcriber, request);
   } catch (error) {
     if (preferred !== 'webgpu') throw error;
     // Some GPUs/drivers expose WebGPU but fail on these kernels: retry on the CPU.
     post({ type: 'fallback', reason: error?.message || String(error) });
-    const transcriber = await loadTranscriber(quality, 'wasm');
+    const transcriber = await loadTranscriber(quality, 'wasm', lowMemory);
     post({ type: 'transcribing', device: 'wasm' });
     return run(transcriber, request);
   }
@@ -114,7 +124,7 @@ self.addEventListener('message', async (event) => {
   if (message.type !== 'transcribe') return;
   try {
     const output = await transcribe(message);
-    post({ type: 'result', chunks: output.chunks || [], text: output.text || '' });
+    post({ type: 'result', chunks: output.chunks || [] });
   } catch (error) {
     post({ type: 'error', message: error?.message || String(error) });
   }

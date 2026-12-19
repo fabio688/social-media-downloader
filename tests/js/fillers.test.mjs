@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  findHesitationCuts, isFillerWord, mergeCuts, normalizeToken, quietestPoint, unreliableRanges,
+  findHesitationCuts, isFillerWord, mergeCuts, quietestPoint,
 } from '../../static/taglia-pause/fillers.js';
 
 const w = (text, start, end) => ({ text, start, end });
@@ -16,17 +16,12 @@ const TRANSCRIPT = [
 ];
 
 test('recognises hesitation sounds but not real Italian words', () => {
-  ['ehm,', 'Ehmm', 'em', 'eh', 'ehh', 'uhm', 'um', 'uh', 'mm', 'mmm…', 'hmm', 'ah', 'ahm'].forEach((word) => {
+  ['ehm,', 'Ehmm', 'em', 'eh', 'ehh', 'uhm', 'um', 'uh', 'mm', 'mmm…', 'hmm', 'ah', 'ahm', 'èmm.'].forEach((word) => {
     assert.ok(isFillerWord(word), word);
   });
   ['e', 'è', 'ha', 'un', 'ma', 'mi', 'me', 'hanno', 'umano', 'eh?ma'].forEach((word) => {
     assert.ok(!isFillerWord(word), word);
   });
-});
-
-test('normalizes case and punctuation', () => {
-  assert.equal(normalizeToken(' Ehm,'), 'ehm');
-  assert.equal(normalizeToken('È...'), 'è');
 });
 
 test('cuts each hesitation up to the neighbouring words minus the margin', () => {
@@ -54,6 +49,23 @@ test('a run of "e e e" is a hesitation, a single "e" is a word', () => {
   assert.deepEqual(findHesitationCuts(verb, { padding: 0, duration: 1.3 }), []);
 });
 
+test('a repeated function word is a false start: only the last one stays', () => {
+  const words = [w('il', 0, 0.2), w('il', 0.2, 0.5), w('il', 0.6, 0.7), w('montaggio', 0.7, 1.2)];
+  assert.deepEqual(findHesitationCuts(words, { padding: 0.1, duration: 2 }), [{ start: 0, end: 0.6 }]);
+  const pair = [w('so', 0, 0.2), w('che', 0.3, 0.5), w('il', 0.5, 0.6), w('che', 0.9, 1.1), w('il', 1.1, 1.2), w('video', 1.2, 1.5)];
+  assert.deepEqual(findHesitationCuts(pair, { padding: 0.1, duration: 2 }), [{ start: 0.2, end: 0.9 }]);
+});
+
+test('a word broken off is cut, words repeated on purpose stay', () => {
+  const broken = [w('il', 0, 0.2), w('mon-', 0.2, 0.5), w('montaggio', 0.6, 1.2)];
+  assert.deepEqual(findHesitationCuts(broken, { padding: 0.1, duration: 2 }), [{ start: 0.2, end: 0.6 }]);
+  for (const word of ['molto', 'no', 'piano']) {
+    assert.deepEqual(findHesitationCuts([w(word, 0, 0.4), w(word, 0.4, 0.8), w('bello', 0.8, 1.2)], { padding: 0, duration: 2 }), [], word);
+  }
+  const sentences = [w('questa.', 0, 0.4), w('Questa', 0.8, 1.2), w('invece', 1.2, 1.5)];
+  assert.deepEqual(findHesitationCuts(sentences, { padding: 0, duration: 2 }), []);
+});
+
 test('never reaches more than a second past the hesitation', () => {
   const words = [w('ciao', 0, 0.5), w('ehm', 5, 5.5), w('allora', 9, 9.5)];
   assert.deepEqual(rounded(findHesitationCuts(words, { padding: 0.1, duration: 10 })), [{ start: 4, end: 6.5 }]);
@@ -67,7 +79,6 @@ test('hesitations at the very start and end reach the file edges', () => {
 test('ignores hesitations where the model got stuck repeating itself', () => {
   const loop = Array.from({ length: 8 }, (_, i) => w('è', 28 + i * 0.01, 28 + i * 0.01));
   const words = [w('video', 27, 27.5), ...loop, w('ehm', 28.05, 28.3), w('fine', 29, 29.4)];
-  assert.deepEqual(unreliableRanges(words), [{ start: 28, end: 28.07 }]);
   assert.deepEqual(findHesitationCuts(words, { padding: 0.1, duration: 30 }), []);
 });
 

@@ -16,8 +16,9 @@
 .legend i{display:inline-block;width:10px;height:10px;border-radius:3px}
 .legend-kept{background:var(--blue)}
 .legend-cut{background:#e4a1a1}
-.legend-hesitation{background:#eba55b}
-.hesitation-option{margin-top:8px}
+.legend-wordless{background:#eba55b}
+.words-option{margin-top:8px}
+.actions [hidden]{display:none}
 
 .timeline{grid-column:1/-1;display:block;width:100%;height:84px;border:1px solid var(--line);border-radius:var(--radius-m);background:#fbfcfe;cursor:pointer;touch-action:none}
 

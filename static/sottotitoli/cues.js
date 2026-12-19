@@ -174,10 +174,3 @@ export function activeWordIndex(cue, time) {
   const started = timings.filter((timing) => time >= timing.start).length;
   return Math.max(0, started - 1);
 }
-
-/** Number of 30-second windows (5 s overlap) the Whisper pipeline processes for this duration. */
-export function windowCount(durationSeconds, chunkLength = 30, stride = 5) {
-  const jump = chunkLength - 2 * stride;
-  if (durationSeconds <= chunkLength) return 1;
-  return Math.ceil((durationSeconds - chunkLength) / jump) + 1;
-}

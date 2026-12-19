@@ -18,8 +18,8 @@ def test_pause_cutter_page_loads_browser_only_tool(client):
     html = response.get_data(as_text=True)
     assert response.status_code == 200
     for hook in ('id="videoFile"', 'id="pauses"', 'id="margin"', 'id="preview"', 'id="timeline"',
-                 'id="skipPauses"', 'id="exportBtn"', 'id="statCompacted"', 'id="hesitations"',
-                 'id="statHesitations"'):
+                 'id="skipPauses"', 'id="exportBtn"', 'id="statCompacted"', 'id="wordsOnly"',
+                 'id="statWordless"', 'id="shareBtn"'):
         assert hook in html
     assert "taglia-pause/app.js" in html
     assert 'type="module"' in html
@@ -32,6 +32,12 @@ def test_pause_cutter_page_loads_browser_only_tool(client):
     "/static/taglia-pause/render.js",
     "/static/taglia-pause/timeline.js",
     "/static/taglia-pause/fillers.js",
+    "/static/taglia-pause/speech.js",
+    "/static/taglia-pause/recheck.js",
+    "/static/taglia-pause/crash-guard.js",
+    "/static/shared/device.js",
+    "/static/shared/speech-windows.js",
+    "/static/shared/transcript.js",
     "/static/shared/transcriber.js",
     "/static/shared/transcribe-worker.js",
     "/static/sottotitoli/cues.js",

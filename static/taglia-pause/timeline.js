@@ -1,11 +1,11 @@
-// Draws the audio level of the whole video with the cut pauses (red) and hesitations (orange)
+// Draws the audio level of the whole video with the cut pauses (red) and moments without words (orange)
 // marked, plus the playhead.
 // Clicking or dragging on it moves the preview.
 
 const LOW_DB = -60;
 const COLORS = {
   kept: '#1769e0', cut: '#e4a1a1', cutBackground: '#fdeeee',
-  hesitation: '#eba55b', hesitationBackground: '#fdf0e1', playhead: '#121a2b',
+  wordless: '#eba55b', wordlessBackground: '#fdf0e1', playhead: '#121a2b',
 };
 
 function loudestInRange(levels, from, to) {
@@ -18,20 +18,20 @@ function inside(ranges, time) {
   return ranges.some((range) => time >= range.start && time < range.end);
 }
 
-function barColor(cuts, hesitationCuts, time) {
-  if (inside(hesitationCuts, time)) return COLORS.hesitation;
+function barColor(cuts, wordlessCuts, time) {
+  if (inside(wordlessCuts, time)) return COLORS.wordless;
   return inside(cuts, time) ? COLORS.cut : COLORS.kept;
 }
 
 /**
  * @param {HTMLCanvasElement} canvas
- * @param {{getData: () => ({levels: Float32Array, cuts: Array<{start:number,end:number}>, hesitationCuts: Array<{start:number,end:number}>, duration: number}), getTime: () => number, onSeek: (time:number) => void}} options
+ * @param {{getData: () => ({levels: Float32Array, cuts: Array<{start:number,end:number}>, wordlessCuts: Array<{start:number,end:number}>, duration: number}), getTime: () => number, onSeek: (time:number) => void}} options
  */
 export function createTimeline(canvas, { getData, getTime, onSeek }) {
   const ctx = canvas.getContext('2d');
 
   function draw() {
-    const { levels, cuts, hesitationCuts = [], duration } = getData();
+    const { levels, cuts, wordlessCuts = [], duration } = getData();
     const ratio = window.devicePixelRatio || 1;
     const width = canvas.clientWidth;
     const height = canvas.clientHeight;
@@ -46,8 +46,8 @@ export function createTimeline(canvas, { getData, getTime, onSeek }) {
     ctx.fillStyle = COLORS.cutBackground;
     const shade = (range) => ctx.fillRect(secondsToX(range.start), 0, Math.max(1, secondsToX(range.end - range.start)), height);
     cuts.forEach(shade);
-    ctx.fillStyle = COLORS.hesitationBackground;
-    hesitationCuts.forEach(shade);
+    ctx.fillStyle = COLORS.wordlessBackground;
+    wordlessCuts.forEach(shade);
 
     const barWidth = 2;
     const step = 3;
@@ -57,7 +57,7 @@ export function createTimeline(canvas, { getData, getTime, onSeek }) {
       const to = Math.max(from + 1, Math.floor(((x + step) / width) * levels.length));
       const loudness = (loudestInRange(levels, from, to) - LOW_DB) / -LOW_DB;
       const barHeight = Math.max(2, loudness * (height - 8));
-      ctx.fillStyle = barColor(cuts, hesitationCuts, ((x + step / 2) / width) * duration);
+      ctx.fillStyle = barColor(cuts, wordlessCuts, ((x + step / 2) / width) * duration);
       ctx.fillRect(x, middle - barHeight / 2, barWidth, barHeight);
     }
 

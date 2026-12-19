@@ -1,6 +1,6 @@
 // Subtitle generator UI: decodes audio, sends it to the Whisper worker, lets the user edit cues
 // and exports SRT, VTT, plain text or a video with burned-in subtitles.
-import { CUE_STYLES, buildCues, cueAt, normalizeWords, toPlainText, toSrt, toVtt, windowCount } from './cues.js';
+import { CUE_STYLES, buildCues, cueAt, normalizeWords, toPlainText, toSrt, toVtt } from './cues.js';
 import { renderSubtitledVideo } from './burn.js';
 import { decodeAudio, download, pickRecorderFormat } from '../shared/media.js';
 import { transcribeAudio } from '../shared/transcriber.js';
@@ -125,7 +125,7 @@ async function generate() {
     const { audio, duration } = await decodeAudio(state.file, SAMPLE_RATE);
     if (duration > MAX_DURATION_S) throw new Error(`Il video dura ${formatClock(duration)}: il limite gratuito è ${MAX_DURATION_S / 60} minuti.`);
     const chunks = await transcribeAudio(audio, {
-      quality: els.quality.value, language: els.language.value, totalWindows: windowCount(duration),
+      quality: els.quality.value, language: els.language.value,
     }, showTranscriptionEvent);
     const words = normalizeWords(chunks);
     if (!words.length) throw new Error('Non ho trovato parlato in questo video.');

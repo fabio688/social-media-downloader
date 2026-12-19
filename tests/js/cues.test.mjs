@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  CUE_STYLES, activeWordIndex, buildCues, cueAt, formatTimestamp, normalizeWords, toPlainText, toSrt, toVtt, windowCount,
+  CUE_STYLES, activeWordIndex, buildCues, cueAt, formatTimestamp, normalizeWords, toPlainText, toSrt, toVtt,
   wordTimings, wrapLines,
 } from '../../static/sottotitoli/cues.js';
 
@@ -70,13 +70,6 @@ test('cueAt finds the visible cue', () => {
   assert.equal(cueAt(cues, 3), null);
 });
 
-test('windowCount matches the 30 s / 5 s stride chunking', () => {
-  assert.equal(windowCount(10), 1);
-  assert.equal(windowCount(30), 1);
-  assert.equal(windowCount(31), 2);
-  assert.equal(windowCount(50), 2);
-  assert.equal(windowCount(51), 3);
-});
 
 test('cues keep one timing per visible word, with punctuation merged into the previous word', () => {
   const [cue] = buildCues(normalizeWords([

@@ -1,9 +1,14 @@
-// "Taglia pause" UI: reads the audio, finds the pauses and the hesitations ("ehm", "uhm"),
-// previews the video without them and exports the compacted video. Everything runs in the browser.
+// "Taglia pause" UI: reads the audio, finds the pauses and the moments without words ("ehm",
+// noises, laughter, false starts), previews the video without them and exports the compacted
+// video. Everything runs in the browser.
+import { isMobileDevice, withScreenOn } from '../shared/device.js';
 import { decodeAudio, download, pickRecorderFormat, scheduleFrame } from '../shared/media.js';
 import { transcribeAudio } from '../shared/transcriber.js';
-import { normalizeWords, windowCount } from '../sottotitoli/cues.js';
-import { HESITATION_PROMPT, findHesitationCuts, mergeCuts } from './fillers.js';
+import { normalizeWords } from '../sottotitoli/cues.js';
+import { crashedLastTime, guardAgainstCrash } from './crash-guard.js';
+import { HESITATION_PROMPT, findHesitationCuts, mergeCuts, quietestPoint } from './fillers.js';
+import { recoverSkippedSpeech } from './recheck.js';
+import { findWordlessCuts } from './speech.js';
 import {
   FRAME_SECONDS, MARGIN_PRESETS, PAUSE_PRESETS, autoThreshold, computeLevels, extendWithSilence, findCuts, keepSegments, skipTarget, totalLength,
 } from './silence.js';
@@ -16,21 +21,25 @@ const SAMPLE_RATE = 16000;
 const SPEECH_LANGUAGE = 'it';
 const MAX_FILE_BYTES = 600 * 1024 * 1024;
 const MAX_DURATION_S = 20 * 60;
+// Safari cannot read a bigger video from memory in one go, which is what sharing it takes (it
+// works at 100 MB and fails at 110). Saving it as a download has no such limit.
+const MAX_SHARE_BYTES = 80 * 1024 * 1024;
 
 const $ = (id) => document.getElementById(id);
 const els = {
   file: $('videoFile'), dropzone: $('dropzone'), dropzoneText: $('dropzoneText'), dropzoneHint: $('dropzoneHint'),
-  pauses: $('pauses'), margin: $('margin'), hesitations: $('hesitations'), progress: $('progress'), progressBar: $('progressBar'), status: $('status'),
+  pauses: $('pauses'), margin: $('margin'), wordsOnly: $('wordsOnly'), progress: $('progress'), progressBar: $('progressBar'), status: $('status'),
   editor: $('editor'), preview: $('preview'), timeline: $('timeline'), skip: $('skipPauses'),
   original: $('statOriginal'), compacted: $('statCompacted'), saved: $('statSaved'), cutCount: $('statCuts'),
-  hesitationCount: $('statHesitations'),
-  export: $('exportBtn'),
+  wordlessCount: $('statWordless'),
+  export: $('exportBtn'), share: $('shareBtn'),
 };
 
-// words: null until the hesitation search has run; listening: that search is in progress.
+// words: null until the speech has been listened to; listening: that is in progress.
+// output: the last exported video as a File, offered through the phone's share sheet.
 let state = {
   file: null, levels: null, threshold: null, duration: 0, words: null, listening: false, listenError: '',
-  pauseCuts: [], hesitationCuts: [], cuts: [], busy: false, previewUrl: '',
+  pauseCuts: [], wordlessCuts: [], cuts: [], busy: false, previewUrl: '', output: null,
 };
 
 function setState(patch) {
@@ -57,7 +66,7 @@ function setBusy(busy) {
   els.export.disabled = !canExport();
   els.export.classList.toggle('is-loading', busy && !els.editor.hidden);
   els.file.disabled = busy || state.listening;
-  els.hesitations.disabled = busy || state.listening;
+  els.wordsOnly.disabled = busy || state.listening;
   [els.pauses, els.margin].forEach((el) => { el.disabled = busy; });
 }
 
@@ -79,10 +88,20 @@ function baseName() {
 }
 
 const timeline = createTimeline(els.timeline, {
-  getData: () => ({ levels: state.levels, cuts: state.cuts, hesitationCuts: state.hesitationCuts, duration: state.duration }),
+  getData: () => ({ levels: state.levels, cuts: state.cuts, wordlessCuts: state.wordlessCuts, duration: state.duration }),
   getTime: () => els.preview.currentTime || 0,
   onSeek: (time) => { els.preview.currentTime = time; timeline.draw(); },
 });
+
+function soundInfo() {
+  return { levels: state.levels, threshold: state.threshold, duration: state.duration, frameSeconds: FRAME_SECONDS };
+}
+
+/** Hesitations and false starts have precise edges; the rest is every loud gap between words. */
+function findCutsWithoutWords(padding) {
+  const options = { ...soundInfo(), padding, minSilence: PAUSE_PRESETS[els.pauses.value].minSilence };
+  return mergeCuts(findHesitationCuts(state.words, options), findWordlessCuts(state.words, options));
+}
 
 function recomputeCuts() {
   if (!state.levels) return;
@@ -93,29 +112,27 @@ function recomputeCuts() {
     padding,
     duration: state.duration,
   });
-  const hesitationCuts = els.hesitations.checked && state.words
-    ? findHesitationCuts(state.words, { padding, duration: state.duration, levels: state.levels, frameSeconds: FRAME_SECONDS })
-    : [];
-  setState({ pauseCuts, hesitationCuts, cuts: mergeCuts(pauseCuts, hesitationCuts) });
+  const wordlessCuts = els.wordsOnly.checked && state.words ? findCutsWithoutWords(padding) : [];
+  setState({ pauseCuts, wordlessCuts, cuts: mergeCuts(pauseCuts, wordlessCuts) });
   renderSummary();
   timeline.draw();
 }
 
-function hesitationStat() {
-  if (!els.hesitations.checked) return '—';
+function wordlessStat() {
+  if (!els.wordsOnly.checked) return '—';
   if (state.listening) return '…';
-  return state.words ? String(state.hesitationCuts.length) : '—';
+  return state.words ? String(state.wordlessCuts.length) : '—';
 }
 
 function summaryMessage() {
-  if (els.hesitations.checked && state.listenError) return { text: `${state.listenError} Le pause sono comunque tagliate.`, type: 'error' };
-  if (state.threshold === null && !state.hesitationCuts.length) {
+  if (els.wordsOnly.checked && state.listenError) return { text: `${state.listenError} Le pause sono comunque tagliate.`, type: 'error' };
+  if (state.threshold === null && !state.wordlessCuts.length) {
     return { text: 'Il volume resta uguale dall’inizio alla fine: non riesco a distinguere le pause dal parlato (c’è musica di sottofondo?).', type: 'error' };
   }
   if (!state.cuts.length) {
     return { text: 'Con queste impostazioni non c’è niente da tagliare. Prova «Tutte, ritmo serrato».', type: 'info' };
   }
-  const found = state.hesitationCuts.length ? 'Pause ed esitazioni trovate' : 'Pause trovate';
+  const found = state.wordlessCuts.length ? 'Pause e momenti senza parole trovati' : 'Pause trovate';
   return { text: `${found}. Guarda l’anteprima: salta già le parti tagliate.`, type: 'info' };
 }
 
@@ -126,7 +143,7 @@ function renderSummary() {
   els.compacted.textContent = formatClock(kept);
   els.saved.textContent = state.cuts.length ? `${formatSaved(saved)} (−${Math.round((saved / state.duration) * 100)}%)` : '0 s';
   els.cutCount.textContent = String(state.pauseCuts.length);
-  els.hesitationCount.textContent = hesitationStat();
+  els.wordlessCount.textContent = wordlessStat();
   els.export.disabled = !canExport();
   if (state.listening) return;
   const { text, type } = summaryMessage();
@@ -144,8 +161,9 @@ function chooseFile(file) {
     return;
   }
   setState({
-    file, levels: null, threshold: null, duration: 0, words: null, listenError: '', pauseCuts: [], hesitationCuts: [], cuts: [],
+    file, levels: null, threshold: null, duration: 0, words: null, listenError: '', pauseCuts: [], wordlessCuts: [], cuts: [], output: null,
   });
+  els.share.hidden = true;
   els.dropzone.classList.add('has-file');
   els.dropzoneText.textContent = file.name;
   els.dropzoneHint.textContent = `${formatBytes(file.size)} · tocca per cambiare file`;
@@ -166,7 +184,7 @@ async function analyse() {
     recomputeCuts();
     setProgress(null);
     setBusy(false);
-    if (els.hesitations.checked) await findHesitations(audio);
+    if (els.wordsOnly.checked) await listenToWords(audio);
   } catch (error) {
     setStatus(error.message || 'Non sono riuscito ad analizzare il video.', 'error');
   } finally {
@@ -176,7 +194,7 @@ async function analyse() {
 }
 
 function showListeningEvent(data) {
-  const prefix = 'Cerco «ehm» ed esitazioni';
+  const prefix = 'Cerco i momenti senza parole';
   if (data.type === 'loading') {
     setStatus(`${prefix}: preparo il riconoscimento vocale...`);
     setProgress('indeterminate');
@@ -192,8 +210,22 @@ function showListeningEvent(data) {
   }
 }
 
-/** Listens to the words to find "ehm", "uhm" and drawn-out sounds; the pauses stay usable meanwhile. */
-async function findHesitations(audioOrNull) {
+/** First the whole recording, then again the loud parts where no words came out. */
+async function transcribeThoroughly(audio) {
+  const options = { quality: 'fast', language: SPEECH_LANGUAGE };
+  const words = normalizeWords(await transcribeAudio(audio, { ...options, prompt: HESITATION_PROMPT }, showListeningEvent));
+  const listenAgain = async (windows) => {
+    setStatus('Ricontrollo i punti senza parole, per non tagliare frasi...');
+    setProgress('indeterminate');
+    return normalizeWords(await transcribeAudio(audio, { ...options, windows }));
+  };
+  const sound = soundInfo();
+  const quietest = (from, to) => quietestPoint(sound.levels, from, to, FRAME_SECONDS);
+  return recoverSkippedSpeech(words, listenAgain, { ...sound, quietestPoint: quietest });
+}
+
+/** Listens to the words to find every moment without any; the pauses stay usable meanwhile. */
+async function listenToWords(audioOrNull) {
   if (state.listening || state.words || !state.file) return;
   const file = state.file;
   setState({ listening: true, listenError: '' });
@@ -201,13 +233,11 @@ async function findHesitations(audioOrNull) {
   renderSummary();
   showListeningEvent({ type: 'loading' });
   try {
-    const audio = audioOrNull || (await decodeAudio(file, SAMPLE_RATE)).audio;
-    const chunks = await transcribeAudio(audio, {
-      quality: 'fast', language: SPEECH_LANGUAGE, prompt: HESITATION_PROMPT, totalWindows: windowCount(state.duration),
-    }, showListeningEvent);
-    if (state.file === file) setState({ words: normalizeWords(chunks) });
+    const words = await withScreenOn(() => guardAgainstCrash(async () => (
+      transcribeThoroughly(audioOrNull || (await decodeAudio(file, SAMPLE_RATE)).audio))));
+    if (state.file === file) setState({ words });
   } catch (error) {
-    if (state.file === file) setState({ listenError: `Non sono riuscito a cercare le esitazioni (${error.message || 'errore sconosciuto'}).` });
+    if (state.file === file) setState({ listenError: `Non sono riuscito ad ascoltare le parole (${error.message || 'errore sconosciuto'}).` });
   } finally {
     setState({ listening: false });
     setProgress(null);
@@ -216,8 +246,8 @@ async function findHesitations(audioOrNull) {
   }
 }
 
-function toggleHesitations() {
-  if (els.hesitations.checked && !state.words && state.levels) findHesitations(null);
+function toggleWordsOnly() {
+  if (els.wordsOnly.checked && !state.words && state.levels) listenToWords(null);
   else recomputeCuts();
 }
 
@@ -249,20 +279,56 @@ function followPreview() {
   scheduleFrame(els.preview, followPreview);
 }
 
+function canShare(output) {
+  return output.size <= MAX_SHARE_BYTES && Boolean(navigator.canShare?.({ files: [output] }));
+}
+
+/**
+ * On a phone a download started after minutes of work is often blocked, so there the video waits
+ * for its own tap: the share sheet, which saves to the gallery, or a download when it is too big.
+ */
+function deliver(output) {
+  if (isMobileDevice()) {
+    setState({ output });
+    els.share.hidden = false;
+    els.share.scrollIntoView({ block: 'center' });
+    setStatus(canShare(output) ? 'Video pronto: tocca «Salva il video» e scegli «Salva video».'
+      : `Video pronto (${formatBytes(output.size)}): tocca «Salva il video». Lo trovi tra i download, nell’app File.`);
+    return;
+  }
+  download(output, output.name);
+  setStatus(output.name.endsWith('.mp4') ? 'Video pronto e scaricato.' : 'Video pronto e scaricato in formato WebM (il tuo browser non registra MP4).');
+}
+
+async function saveOutput() {
+  const { output } = state;
+  if (!output) return;
+  if (!canShare(output)) {
+    download(output, output.name);
+    return;
+  }
+  try {
+    await navigator.share({ files: [output] });
+  } catch (error) {
+    // AbortError: the user closed the share sheet. Anything else: fall back to a plain download.
+    if (error.name !== 'AbortError') download(output, output.name);
+  }
+}
+
 async function exportVideo() {
   if (!canExport()) return;
   setBusy(true);
   setProgress(0);
   setStatus('Creo il video senza pause: tieni la pagina aperta e in primo piano...');
   els.preview.pause();
+  els.share.hidden = true;
   try {
-    const { blob, extension } = await renderCompactedVideo({
+    const { blob, extension } = await withScreenOn(() => renderCompactedVideo({
       file: state.file,
       keeps: keepSegments(state.cuts, state.duration),
       onProgress: (ratio) => setProgress(ratio),
-    });
-    download(blob, `${baseName()}-senza-pause.${extension}`);
-    setStatus(extension === 'mp4' ? 'Video pronto e scaricato.' : 'Video pronto e scaricato in formato WebM (il tuo browser non registra MP4).', 'info');
+    }));
+    deliver(new File([blob], `${baseName()}-senza-pause.${extension}`, { type: blob.type }));
   } catch (error) {
     setStatus(error.message || 'Non sono riuscito a creare il video.', 'error');
   } finally {
@@ -289,8 +355,14 @@ els.dropzone.addEventListener('drop', (event) => {
   chooseFile(event.dataTransfer?.files?.[0]);
 });
 [els.pauses, els.margin].forEach((select) => select.addEventListener('change', recomputeCuts));
-els.hesitations.addEventListener('change', toggleHesitations);
+els.wordsOnly.addEventListener('change', toggleWordsOnly);
 els.preview.addEventListener('play', () => scheduleFrame(els.preview, followPreview));
 els.preview.addEventListener('loadedmetadata', fitToVideoLength);
 ['seeked', 'pause', 'loadedmetadata'].forEach((name) => els.preview.addEventListener(name, () => timeline.draw()));
 els.export.addEventListener('click', exportVideo);
+els.share.addEventListener('click', saveOutput);
+
+if (crashedLastTime()) {
+  els.wordsOnly.checked = false;
+  setStatus('L’ultima volta il telefono ha esaurito la memoria mentre ascoltavo le parole. Ho spento «Tieni solo le parole»: le pause si tagliano lo stesso. Per riaccenderlo, chiudi le altre app o usa un video più corto.', 'error');
+}
